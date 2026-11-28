@@ -78,7 +78,7 @@ export function makeTip(wrap) {
   document.addEventListener('pointerdown', onDoc, true);
   return {
     hide,
-    show(x, y, lines) {
+    show(x, y, lines, { keepPointVisible = false } = {}) {
       el.replaceChildren(...lines.filter(Boolean).map((t, i) => {
         const d = document.createElement('div');
         d.className = i ? 'ch-tip-sub' : 'ch-tip-main';
@@ -89,14 +89,15 @@ export function makeTip(wrap) {
       const w = el.offsetWidth;
       const hh = el.offsetHeight;
       const left = Math.max(0, Math.min(wrap.clientWidth - w, x - w / 2));
-      const top = Math.max(0, y - hh - 10);
+      const above = y - hh - 10;
+      const top = keepPointVisible && above < 0 ? y + 10 : Math.max(0, above);
       el.style.transform = `translate(${left.toFixed(1)}px, ${top.toFixed(1)}px)`;
     },
   };
 }
 
 /** Оборачивает SVG: касание/ведение пальцем показывает маркер и тултип ближайшей точки. items: [{x, y, lines}] в координатах viewBox. */
-function interactive(svg, items, box) {
+function interactive(svg, items, box, { markPoint = false } = {}) {
   const wrap = document.createElement('div');
   wrap.className = 'chart-wrap';
   wrap.append(svg);
@@ -104,6 +105,10 @@ function interactive(svg, items, box) {
   const tip = makeTip(wrap);
   const marker = s('line', { y1: box.t, y2: box.b, class: 'ch-marker' });
   svg.append(marker);
+  const selected = markPoint ? s('circle', {
+    r: 4.5, class: 'ch-dot', visibility: 'hidden', 'pointer-events': 'none',
+  }) : null;
+  if (selected) svg.append(selected);
   let down = false;
   let frame = 0;
   let pointerX;
@@ -124,7 +129,13 @@ function interactive(svg, items, box) {
     marker.setAttribute('x1', best.x);
     marker.setAttribute('x2', best.x);
     marker.classList.add('on');
-    tip.show(best.x * k, best.y * k, best.lines);
+    if (selected) {
+      marker.setAttribute('y1', best.y);
+      selected.setAttribute('cx', best.x);
+      selected.setAttribute('cy', best.y);
+      selected.setAttribute('visibility', 'visible');
+    }
+    tip.show(best.x * k, best.y * k, best.lines, { keepPointVisible: markPoint });
   };
   const queue = (e) => {
     pointerX = e.clientX;
@@ -135,6 +146,7 @@ function interactive(svg, items, box) {
     frame = 0;
     current = null;
     marker.classList.remove('on');
+    selected?.setAttribute('visibility', 'hidden');
     tip.hide();
   };
   svg.addEventListener('pointerdown', (e) => { down = true; queue(e); });
@@ -155,6 +167,28 @@ function topRound(x, y, w, hgt, r) {
 }
 
 const axisCount = () => 4;
+
+// Limit each tangent to the gentler adjacent slope so the line never overshoots a weigh-in.
+function weighInPath(points) {
+  const xy = (x, y) => `${x.toFixed(2)} ${y.toFixed(2)}`;
+  const first = points[0];
+  let path = 'M' + xy(first.x, first.y);
+  if (points.length === 2) return path + 'L' + xy(points[1].x, points[1].y);
+  const slopes = points.slice(1).map((p, i) => (p.y - points[i].y) / (p.x - points[i].x));
+  const tangents = points.map((_, i) => {
+    if (i === 0) return slopes[0];
+    if (i === points.length - 1) return slopes[i - 1];
+    const left = slopes[i - 1], right = slopes[i];
+    return left * right > 0 ? Math.sign(left) * Math.min(Math.abs(left), Math.abs(right)) : 0;
+  });
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const dx = (b.x - a.x) / 3;
+    path += 'C' + xy(a.x + dx, a.y + dx * tangents[i - 1]) + ' '
+      + xy(b.x - dx, b.y - dx * tangents[i]) + ' ' + xy(b.x, b.y);
+  }
+  return path;
+}
 
 /** points: [{label, y}], with a null y for each day without a measurement. */
 export function lineChart({ points, height = 190, color = 'var(--c-accent)', unit = '', animate = false }) {
@@ -179,20 +213,23 @@ export function lineChart({ points, height = 190, color = 'var(--c-accent)', uni
   svg.append(frame(height, ticks, lo, hi, pad, 1, yOf, xLabels(points.map((p) => p.label), x, height - 5, axisCount(n))));
 
   const items = [];
-  let line = '';
+  const runs = [];
+  let run = null;
   points.forEach((p, i) => {
-    if (p.y == null) return;
-    const cx = x(i);
-    const cy = yOf(p.y);
-    const cmd = points[i - 1]?.y != null ? 'L' : 'M';
-    line += cmd + cx.toFixed(2) + ' ' + cy.toFixed(2);
-    items.push({ x: cx, y: cy, lines: [p.label, `${fmt(p.y, 2)} ${unit}`] });
+    if (p.y == null) { run = null; return; }
+    if (!run) { run = []; runs.push(run); }
+    const item = { x: x(i), y: yOf(p.y), lines: [p.label, t('chart.weighin', { v: fmt(p.y, 2), unit })] };
+    run.push(item);
+    items.push(item);
   });
-  svg.append(s('path', { d: line, class: 'ch-trend' + (animate ? ' ch-draw' : ''), pathLength: animate ? 1 : null }));
-  items.forEach((item) => {
-    svg.append(s('circle', { cx: item.x, cy: item.y, r: 3, class: 'ch-dot' }));
-  });
-  return interactive(svg, items, { t: pad.t, b: pad.t + ih });
+  for (const run of runs) {
+    if (run.length > 1) svg.append(s('path', {
+      d: weighInPath(run), class: 'ch-trend' + (animate ? ' ch-draw' : ''), pathLength: animate ? 1 : null,
+    }));
+    const radius = run.length > 1 && n > 45 ? 1.5 : 3;
+    for (const item of run) svg.append(s('circle', { cx: item.x, cy: item.y, r: radius, class: 'ch-dot' }));
+  }
+  return interactive(svg, items, { t: pad.t, b: pad.t + ih }, { markPoint: true });
 }
 
 /** bars: [{label, v}] target: number|null. Столбики со скруглёнными верхами, тап — тултип. */
