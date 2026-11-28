@@ -64,9 +64,6 @@ function frame(h, ticks, lo, hi, pad, dec, yOf, labelsEls) {
   return g;
 }
 
-let uidSeq = 0;
-const uid = (p) => p + (++uidSeq);
-
 /** Плашка-тултип поверх обёртки (position: relative). show(x, y, lines) в пикселях обёртки; скрывается тапом вне её. */
 export function makeTip(wrap) {
   const el = document.createElement('div');
@@ -107,9 +104,6 @@ function interactive(svg, items, box) {
   const tip = makeTip(wrap);
   const marker = s('line', { y1: box.t, y2: box.b, class: 'ch-marker' });
   svg.append(marker);
-  const weighIn = items.some(it => it.weighInY != null)
-    ? s('circle', { r: 3.5, class: 'ch-dot', visibility: 'hidden' }) : null;
-  if (weighIn) svg.append(weighIn);
   let down = false;
   let frame = 0;
   let pointerX;
@@ -130,13 +124,6 @@ function interactive(svg, items, box) {
     marker.setAttribute('x1', best.x);
     marker.setAttribute('x2', best.x);
     marker.classList.add('on');
-    if (weighIn) {
-      if (best.weighInY != null) {
-        weighIn.setAttribute('cx', best.x);
-        weighIn.setAttribute('cy', best.weighInY);
-      }
-      weighIn.setAttribute('visibility', best.weighInY == null ? 'hidden' : 'visible');
-    }
     tip.show(best.x * k, best.y * k, best.lines);
   };
   const queue = (e) => {
@@ -148,7 +135,6 @@ function interactive(svg, items, box) {
     frame = 0;
     current = null;
     marker.classList.remove('on');
-    if (weighIn) weighIn.setAttribute('visibility', 'hidden');
     tip.hide();
   };
   svg.addEventListener('pointerdown', (e) => { down = true; queue(e); });
@@ -168,35 +154,11 @@ function topRound(x, y, w, hgt, r) {
   return `M${x.toFixed(1)} ${(y + hgt).toFixed(1)}V${(y + rr).toFixed(1)}Q${x.toFixed(1)} ${y.toFixed(1)} ${(x + rr).toFixed(1)} ${y.toFixed(1)}H${(x + w - rr).toFixed(1)}Q${(x + w).toFixed(1)} ${y.toFixed(1)} ${(x + w).toFixed(1)} ${(y + rr).toFixed(1)}V${(y + hgt).toFixed(1)}Z`;
 }
 
-// Монотонная кубическая интерполяция: в пиках касательная горизонтальна,
-// на склонах ограничена более пологим из соседних отрезков.
-function trendPath(coords) {
-  const slopes = coords.slice(1).map((p, i) => (p.y - coords[i].y) / (p.x - coords[i].x));
-  const tangents = coords.map((_, i) => {
-    if (i === 0) return slopes[0];
-    if (i === coords.length - 1) return slopes[i - 1];
-    const left = slopes[i - 1], right = slopes[i];
-    return left * right > 0 ? Math.sign(left) * Math.min(Math.abs(left), Math.abs(right)) : 0;
-  });
-  const xy = (x, y) => `${x.toFixed(2)} ${y.toFixed(2)}`;
-  let d = 'M' + xy(coords[0].x, coords[0].y);
-  for (let i = 1; i < coords.length; i++) {
-    const a = coords[i - 1], b = coords[i];
-    const dx = (b.x - a.x) / 3;
-    d += 'C' + xy(a.x + dx, a.y + dx * tangents[i - 1]) + ' '
-      + xy(b.x - dx, b.y - dx * tangents[i]) + ' ' + xy(b.x, b.y);
-  }
-  return d;
-}
-
 const axisCount = () => 4;
 
-/**
- * Линия тренда с градиентной заливкой. points: [{label, y, t}] — y взвешивания (точки), t тренд.
- * goal: пунктир цели, если попадает в диапазон оси (wrap.dataset.goal = '1').
- */
-export function lineChart({ points, height = 190, decimals = 1, color = 'var(--c-accent)', unit = '', animate = false, goal = null }) {
-  const vals = points.flatMap((p) => [p.y, p.t]).filter((v) => v !== null && v !== undefined);
+/** points: [{label, y}], with a null y for each day without a measurement. */
+export function lineChart({ points, height = 190, color = 'var(--c-accent)', unit = '', animate = false }) {
+  const vals = points.map((p) => p.y).filter((v) => v != null);
   if (!vals.length) return empty();
   const pad = { l: 36, r: 12, t: 16, b: 22 };
   const mn = Math.min(...vals);
@@ -214,43 +176,23 @@ export function lineChart({ points, height = 190, decimals = 1, color = 'var(--c
   const ticks = [];
   for (let t = lo; t <= hi + step / 1000; t += step) ticks.push(Math.round(t / step) * step);
   const svg = s('svg', { viewBox: `0 0 ${W} ${height}`, class: 'chart', role: 'img', 'aria-label': t('chart.weight'), style: `--ch:${color}` });
-  const gid = uid('ag');
-  svg.append(s('defs', null, s('linearGradient', { id: gid, x1: '0', y1: '0', x2: '0', y2: '1' },
-    s('stop', { offset: '0', style: 'stop-color:var(--ch);stop-opacity:.3' }), s('stop', { offset: '1', style: 'stop-color:var(--ch);stop-opacity:0' }))));
-  svg.append(frame(height, ticks, lo, hi, pad, decimals, yOf, xLabels(points.map((p) => p.label), x, height - 5, axisCount(n))));
+  svg.append(frame(height, ticks, lo, hi, pad, 1, yOf, xLabels(points.map((p) => p.label), x, height - 5, axisCount(n))));
 
-  const inRange = goal != null && goal >= lo && goal <= hi;
-  if (inRange) {
-    svg.append(s('line', { x1: pad.l, x2: W - pad.r, y1: yOf(goal), y2: yOf(goal), class: 'ch-target' }));
-    svg.append(s('text', { x: W - pad.r, y: yOf(goal) - 5, class: 'ch-axis ch-goal-label', 'text-anchor': 'end' }, t('chart.goal', { v: fmt(goal, decimals) })));
-  }
-  const tIdx = points.map((p, i) => i).filter((i) => points[i].t !== null && points[i].t !== undefined);
-  // In unmeasured gaps the API carries the previous trend forward. Connect the
-  // actual updates, retaining the boundaries so a stale trailing trend stays flat.
-  const anchors = tIdx.filter((i, k) => k === 0 || k === tIdx.length - 1
-    || points[i].y != null || points[i].t !== points[tIdx[k - 1]].t);
-  if (anchors.length > 1) {
-    const base = pad.t + ih;
-    const line = trendPath(anchors.map(i => ({ x: x(i), y: yOf(points[i].t) })));
-    svg.append(s('path', { d: `${line}L${x(tIdx[tIdx.length - 1]).toFixed(1)} ${base}L${x(tIdx[0]).toFixed(1)} ${base}Z`, fill: `url(#${gid})`, class: 'ch-area' + (animate ? ' ch-fade' : '') }));
-    svg.append(s('path', { d: line, class: 'ch-trend' + (animate ? ' ch-draw' : ''), pathLength: animate ? 1 : null }));
-  }
-  const last = tIdx.length ? tIdx[tIdx.length - 1] : undefined;
-  if (last !== undefined) {
-    svg.append(s('circle', { cx: x(last), cy: yOf(points[last].t), r: 5, class: 'ch-halo' }));
-    svg.append(s('circle', { cx: x(last), cy: yOf(points[last].t), r: 4.5, class: 'ch-last' }));
-  }
-  const items = points.map((p, i) => {
-    const v = p.t ?? p.y;
-    if (v == null) return null;
-    const trend = p.t == null ? null : t('chart.trend') + ' ' + fmt(p.t, decimals) + ' ' + unit;
-    const raw = p.y == null ? null : t('chart.weighin', { v: fmt(p.y, decimals), unit });
-    return { x: x(i), y: yOf(v), weighInY: p.y == null ? null : yOf(p.y),
-      lines: [p.label, trend, raw].filter(Boolean) };
-  }).filter(Boolean);
-  const wrap = interactive(svg, items, { t: pad.t, b: pad.t + ih });
-  if (inRange) wrap.dataset.goal = '1';
-  return wrap;
+  const items = [];
+  let line = '';
+  points.forEach((p, i) => {
+    if (p.y == null) return;
+    const cx = x(i);
+    const cy = yOf(p.y);
+    const cmd = points[i - 1]?.y != null ? 'L' : 'M';
+    line += cmd + cx.toFixed(2) + ' ' + cy.toFixed(2);
+    items.push({ x: cx, y: cy, lines: [p.label, `${fmt(p.y, 2)} ${unit}`] });
+  });
+  svg.append(s('path', { d: line, class: 'ch-trend' + (animate ? ' ch-draw' : ''), pathLength: animate ? 1 : null }));
+  items.forEach((item) => {
+    svg.append(s('circle', { cx: item.x, cy: item.y, r: 3, class: 'ch-dot' }));
+  });
+  return interactive(svg, items, { t: pad.t, b: pad.t + ih });
 }
 
 /** bars: [{label, v}] target: number|null. Столбики со скруглёнными верхами, тап — тултип. */

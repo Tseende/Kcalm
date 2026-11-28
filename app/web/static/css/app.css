@@ -272,7 +272,7 @@ html.scheme-dark .toast.ok { background: color-mix(in srgb, var(--c-green) 60%, 
 .ch-target-label { fill: var(--c-hint); }
 .ch-trend { stroke: var(--ch); stroke-width: 2.6; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .ch-raw-line { stroke: var(--ch); stroke-width: 1; opacity: .25; fill: none; }
-.ch-dot { fill: var(--ch); opacity: .5; }
+.ch-dot { fill: var(--ch); stroke: var(--c-card); stroke-width: 1; }
 .ch-last { fill: var(--ch); stroke: var(--c-card); stroke-width: 2; }
 .ch-seg-p { fill: var(--c-p); } .ch-seg-f { fill: var(--c-f); } .ch-seg-c { fill: var(--c-c); }
 .legend { display: flex; gap: 14px; font-size: 12px; color: var(--c-hint); flex-wrap: wrap; }

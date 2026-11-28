@@ -120,13 +120,14 @@ export default async function render(root, ctx) {
       const num = h('span', { class: 'st-hero-num' }, f1(lastW));
       const wantDown = goalW != null ? goalW < lastW : null;
       const chipCls = wc != null && wc < 0 && wantDown ? 'good' : 'flat';
-      const chart = lineChart({ points: days.map((d) => ({ label: lbl(d), y: d.weight, t: d.weight_trend })), decimals: 1, unit: t('unit.kg'), color: 'var(--c-accent)', animate, goal: goalW });
-      const goalInChart = chart.dataset && chart.dataset.goal === '1';
+      const chart = days.some((d) => d.weight != null)
+        ? lineChart({ points: days.map((d) => ({ label: lbl(d), y: d.weight })), unit: t('unit.kg'), animate })
+        : null;
       const hero = heroCard({ tone: 'accent', cls: 'st-hero', children: [
         h('div', { class: 'st-hero-head' },
           h('div', null, h('div', { class: 'st-hero-k' }, t('stats.hero_k')),
             h('div', { class: 'st-hero-val' }, num, h('span', { class: 'st-hero-unit' }, ' ' + t('unit.kg'))),
-            goalW && !goalInChart ? h('div', { class: 'muted small' }, t('stats.goal_kg', { v: fmtN(goalW) })) : null),
+            goalW ? h('div', { class: 'muted small' }, t('stats.goal_kg', { v: fmtN(goalW) })) : null),
           wc != null && Math.abs(wc) >= 0.05 ? h('span', { class: 'chip-delta ' + chipCls }, `${wc < 0 ? '−' : '+'}${fmtN(Math.abs(wc))} ${t('unit.kg')} ${perWord}`) : null),
         chart] });
       // старт → цель и прогноз
