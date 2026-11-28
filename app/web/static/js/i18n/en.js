@@ -508,7 +508,7 @@ export default {
   "lbl.v_bad": "This barcode does not look valid: check the digits",
   "lbl.searching": "Looking up the product in the database…",
   "lbl.off_note": "Data from Open Food Facts: check it against the packaging.",
-  "lbl.not_in_db": "This barcode is not in the database. Photograph the label instead",
+  "lbl.not_in_db": "Product not found. Photograph the nutrition label",
   "lbl.other": "Another way",
   "lbl.conf": "Recognition confidence: {p}%. This is a draft, so please check the values.",
   "lbl.exists": "You already have this product. ",

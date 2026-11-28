@@ -6,6 +6,7 @@ import {
 import { voiceButton } from '../voice.js';
 import { scanBarcode, decodeFile, validBarcode } from '../scanner.js';
 import { dishInfo } from './dishes.js';
+import { barcodeLabelSheet } from './label.js';
 import { gramsSheet, manualSheet, editEntryGrams, entryAbs, entryTotal, toPayload } from '../food_picker.js';
 import { dishPic, foodPic, mealPic } from '../pics.js';
 import { portionSheet, customDrinkSheet, drinkEntry } from '../drink_picker.js';
@@ -224,11 +225,13 @@ export default async function render(root, ctx) {
     let d;
     try { d = (await api.get('/products/barcode/' + code)).draft; } catch (e) {
       stop();
-      toast(e.status === 404 ? t('lbl.not_in_db') : e.message, 'error');
+      if (!ctx.alive()) return;
+      if (e.status === 404) barcodeLabelSheet(code, quickPortion);
+      else toast(e.message, 'error');
       return;
     }
     stop();
-    quickPortion(d);
+    if (ctx.alive()) quickPortion(d);
   }
   function quickPortion(d) {
     const per = d.default_grams || d.unit_grams || 100;
@@ -269,10 +272,13 @@ export default async function render(root, ctx) {
     try {
       const r = await api.get('/products/barcode/' + code);
       stop();
-      if (groups.includes(g)) addIng(g, r.draft);
+      if (ctx.alive() && groups.includes(g)) addIng(g, r.draft);
     } catch (e) {
       stop();
-      toast(e.status === 404 ? t('lbl.not_in_db') : e.message, 'error');
+      if (!ctx.alive()) return;
+      if (e.status === 404 && groups.includes(g)) {
+        barcodeLabelSheet(code, (product) => { if (groups.includes(g)) addIng(g, product); });
+      } else if (e.status !== 404) toast(e.message, 'error');
     }
   }
   function typeCode(g) {

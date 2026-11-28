@@ -57,6 +57,8 @@ def draft_text(draft: dict, notes: list[str] | None = None) -> str:
     lines = [f"🥫 <b>{title}</b>"]
     per100 = dom.describe_per100(filled)
     lines.append(f"{per100} на 100 г" if per100 else "числа пока не заполнены")
+    if filled.get("barcode"):
+        lines.append(f"Штрихкод: <code>{esc(filled['barcode'])}</code>")
     if filled.get("default_grams"):
         unit = f" ({esc(filled['unit_name'])})" if filled.get("unit_name") else ""
         lines.append(f"Порция: {dom.fmt_num(filled['default_grams'])} г{unit}")
@@ -235,8 +237,8 @@ async def handle_draft_text(msg: Message, db: sqlite3.Connection, user, text: st
 
 # ------------------------------------------------------------------ этикетка
 
-async def from_label_photo(msg: Message, db: sqlite3.Connection, user, image_b64: str,
-                           status: Message, parsed=None) -> bool:
+async def from_label_photo(msg: Message, db: sqlite3.Connection, user, image_b64: str | list[str],
+                           status: Message, parsed=None, *, barcode: str | None = None) -> bool:
     """Фото этикетки → карточка с распознанными числами (ничего не сохраняется само).
 
     parsed — уже запущенная задача parse_label (чтение шло параллельно с распознаванием еды)."""
@@ -254,6 +256,8 @@ async def from_label_photo(msg: Message, db: sqlite3.Connection, user, image_b64
         return False
     if conf < 0.6:
         notes = [*notes, f"уверенность {conf:.0%}, проверь числа"]
+    if barcode:
+        draft, notes = prodsvc.attach_scanned_barcode(draft, notes, barcode)
     await show_draft(msg, db, user, draft, notes=notes, status=status)
     return True
 

@@ -1446,6 +1446,9 @@ async def api_product_label(request: web.Request) -> web.Response:
     db, user, config = ctx(request)
     fn = service("products", "parse_label")
     form = await read_form(request, config.max_media_bytes)
+    code = form.value("barcode")
+    if code is not None and not off.valid_barcode(code):
+        raise bad("Штрихкод не подходит: проверьте цифры.", "bad_barcode")
     photos = form.files.get("photo", [])
     if not 1 <= len(photos) <= MAX_LABEL_PHOTOS:
         raise bad(f"Нужно от 1 до {MAX_LABEL_PHOTOS} фото одного товара.", "bad_photo")
@@ -1455,7 +1458,10 @@ async def api_product_label(request: web.Request) -> web.Response:
         draft, confidence, notes = await call(fn, db, user, [base64.b64encode(p).decode() for p in photos])
     except llm.LLMError as e:
         raise llm_failure(e, "Нет связи с моделью. Попробуйте ещё раз чуть позже.") from None
-    draft, notes = await call(service("products", "enrich_with_off"), draft, notes, db=db, user_id=user["id"])
+    if code:
+        draft, notes = service("products", "attach_scanned_barcode")(draft, notes, code)
+    else:
+        draft, notes = await call(service("products", "enrich_with_off"), draft, notes, db=db, user_id=user["id"])
     return ok({"draft": {**product_json(draft), "id": None,
                          "nutrition_source": draft.get("nutrition_source")}, "confidence": confidence,
                "notes": notes})

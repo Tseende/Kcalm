@@ -107,6 +107,42 @@ async def test_diary_text_is_discussion_in_support_without_logging(db, monkeypat
     assert topics.current.get() is None and pending_thread.get() is None
 
 
+async def test_barcode_label_reply_stays_in_diary(db, monkeypatch):
+    from aiogram.types import PhotoSize
+    from app.adapters import off
+    from app.services import products
+    from tests.test_refine import _press
+
+    code = "3017620422003"
+
+    async def missing(code, transport=None):
+        return None
+
+    async def label(db, user, images):
+        return ({"name": "Творог", "kcal": 121, "protein": 17, "fat": 5, "carbs": 1.8},
+                0.95, [])
+
+    monkeypatch.setattr(off, "fetch_barcode", missing)
+    monkeypatch.setattr(products, "parse_label", label)
+    bot, dp, service, session = await build(db, monkeypatch)
+    diary = service.stored(1)["diary"]
+    user_id = repo.get_user_by_tg(db, 1)["id"]
+    await feed(dp, bot, code, diary)
+    prompt = next(m for m in session.requests if m.__api_method__ == "editMessageText" and code in m.text)
+    assert session.sent()[-1].message_thread_id == diary
+    reply = message(prompt.text, message_thread_id=diary).model_copy(update={"message_id": prompt.message_id})
+    await feed(dp, bot, None, diary, reply_to_message=reply,
+               photo=[PhotoSize(file_id="label", file_unique_id="label", width=600, height=600)])
+    draft = repo.latest_pending_input(db, user_id, "product_draft")
+    assert draft["message_thread_id"] == diary
+    await _press(dp, bot, f"prod_edit:{draft['id']}")
+    await feed(dp, bot, "название: Творог 5%", diary)
+    assert session.sent()[-1].message_thread_id == diary
+    await _press(dp, bot, f"prod_save:{draft['id']}")
+    assert repo.food_by_barcode(db, code, user_id)["name_ru"] == "Творог 5%"
+    assert db.execute("SELECT COUNT(*) FROM meals").fetchone()[0] == 0
+
+
 async def test_support_never_logs_even_explicit_requests(db, monkeypatch):
     bot, dp, service, session = await build(db, monkeypatch)
     support = service.stored(1)['support']

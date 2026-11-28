@@ -151,8 +151,14 @@ async def on_text(msg: Message, db: sqlite3.Connection, user_row=None) -> None:
 
     if not topics.logging_enabled(msg):
         # чат только для разговора: «съел тост» не запись, а повод продолжить диалог
-        if not topics.current.get() and await products_router.handle_draft_text(msg, db, user, text):
-            return
+        topic = topics.current.get()
+        if topic is None or topic.kind == "diary":
+            scanned = barcode.parse_barcode_message(text)
+            if scanned and off.valid_barcode(scanned[0]):
+                await _handle_barcode(msg, db, user, scanned[0], scanned[1], catalog_only=True)
+                return
+            if await products_router.handle_draft_text(msg, db, user, text):
+                return
         await agent.discuss(msg, db, user, text)
         return
 
@@ -197,19 +203,30 @@ async def on_text(msg: Message, db: sqlite3.Connection, user_row=None) -> None:
 # ------------------------------------------------------------ штрихкод (Open Food Facts)
 
 async def _handle_barcode(msg: Message, db: sqlite3.Connection, user, code: str,
-                          grams: float | None) -> None:
+                          grams: float | None, *, catalog_only: bool = False) -> None:
     uid = user["id"]
     if not off.valid_barcode(code):
         await msg.answer("Не похоже на штрихкод: контрольная цифра не сошлась. Проверь цифры "
                          "(обычно их 13 или 8) или просто опиши продукт текстом.")
         return
     status = await msg.answer("🔎 ищу по штрихкоду…")
-    found = await barcode.lookup(db, code, user_id=uid)
+    if catalog_only:
+        result = await prodsvc.barcode_draft(db, user, code)
+        if result is not None:
+            draft, _ = result
+            await products_router.show_draft(msg, db, user, draft, status=status)
+            return
+        found = None
+    else:
+        found = await barcode.lookup(db, code, user_id=uid)
     if not found:
+        repo.clear_pending_inputs(db, uid, "barcode_label")
+        repo.save_pending_input(db, uid, "barcode_label",
+                                {"barcode": code, "prompt_id": status.message_id, "chat_id": msg.chat.id})
         await status.edit_text(
-            "Не нашёл этот штрихкод в Open Food Facts (база не знает многих местных "
-            "продуктов). Опиши продукт текстом, например «йогурт Простоквашино 200 г», "
-            "или пришли фото с подписью, посчитаю по оценке.")
+            f"Не удалось найти продукт по штрихкоду <code>{code}</code>. "
+            "Ответь на это сообщение фото таблицы КБЖУ с упаковки. "
+            "Подставлю штрихкод и покажу черновик для сохранения в «Мои продукты».")
         return
     ref, serving = found
     pending_id = repo.save_pending_input(
@@ -338,6 +355,7 @@ class _Album:
     pending: int = 0
     duplicates: int = 0
     add_to: dict | None = None           # фото альбома дополняют готовый приём (кнопка «➕ Фото к приёму»)
+    barcode_label: sqlite3.Row | None = None
     last_seen: float = field(default_factory=time.monotonic)   # когда пришло последнее фото группы
 
 
@@ -382,6 +400,13 @@ async def _ingest_image(msg: Message, db: sqlite3.Connection, file_id: str,
         await msg.answer("Сначала заполни профиль в приложении.")
         return
     uid = user["id"]
+    barcode_label = None
+    if msg.reply_to_message:
+        pending = repo.latest_pending_input(db, uid, "barcode_label", max_age_min=30)
+        if pending:
+            payload = json.loads(pending["payload_json"])
+            if payload["prompt_id"] == msg.reply_to_message.message_id and payload["chat_id"] == msg.chat.id:
+                barcode_label = pending
     add_to = _pending_add_photo(db, uid) if topics.logging_enabled(msg, photo=True) else None
     group = (uid, msg.media_group_id) if msg.media_group_id else None
     album = None
@@ -391,6 +416,8 @@ async def _ingest_image(msg: Message, db: sqlite3.Connection, file_id: str,
         if album is None:
             album = _ALBUMS[group] = _Album(msg=msg, user=user, db=db, add_to=add_to)
             _spawn(_flush_album(group))
+        if barcode_label is not None:
+            album.barcode_label = barcode_label
         album.last_seen = time.monotonic()       # каждое новое фото двигает дедлайн debounce
         album.pending += 1
     try:
@@ -411,6 +438,10 @@ async def _ingest_image(msg: Message, db: sqlite3.Connection, file_id: str,
         current.images.append(image)
         current.caption = current.caption or caption
         current.last_seen = time.monotonic()
+        return
+
+    if barcode_label is not None:
+        await _read_barcode_label(msg, db, user, [image], barcode_label)
         return
 
     if topics.current.get() and not topics.logging_enabled(msg, photo=True):
@@ -541,6 +572,9 @@ async def _flush_album(group: tuple[int, str]) -> None:
 async def _process_album(group: str, album: _Album, images: list[_Image], caption: str) -> None:
     msg, db, user = album.msg, album.db, album.user
     uid = user["id"]
+    if album.barcode_label is not None:
+        await _read_barcode_label(msg, db, user, images, album.barcode_label)
+        return
     if topics.current.get() and not topics.logging_enabled(msg, photo=True):
         for image in images:
             await _screenshot_or_hint(msg, db, user, image, await msg.answer("📷 смотрю…"))
@@ -637,6 +671,21 @@ async def _read_label(msg: Message, db: sqlite3.Connection, user, images: list[_
             msg, db, user, base64.b64encode(images[0].data).decode(), status, parsed=parsed):
         for image in images:
             repo.forget_file(db, user["id"], image.file_hash)
+
+
+async def _read_barcode_label(msg: Message, db: sqlite3.Connection, user, images: list[_Image],
+                              pending: sqlite3.Row) -> None:
+    uid = user["id"]
+    if repo.pending_input(db, pending["id"], uid, "barcode_label") is None:
+        return
+    code = json.loads(pending["payload_json"])["barcode"]
+    status = await msg.answer("🥫 читаю этикетку…")
+    encoded = [base64.b64encode(image.data).decode() for image in images[:4]]
+    if await products_router.from_label_photo(msg, db, user, encoded, status, barcode=code):
+        repo.delete_pending_input(db, pending["id"], uid)
+    else:
+        for image in images:
+            repo.forget_file(db, uid, image.file_hash)
 
 
 async def _recognize_images(msg: Message, db: sqlite3.Connection, user, images: list[_Image],

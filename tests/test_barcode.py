@@ -1,6 +1,7 @@
 """Open Food Facts: штрихкод, кэш, поиск по бренду и ввод через бота."""
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 
@@ -8,8 +9,10 @@ import httpx
 import pytest
 
 from app.adapters import off
+from app.config import get_config
 from app.db import connect, migrate
 from app.services import barcode
+from app.services import products as products_service
 from app.storage import repo
 from tests.test_routers_smoke import build, onboard, send
 
@@ -143,3 +146,40 @@ async def test_bot_flow_bad_checksum_and_unknown(db, monkeypatch):
     await send(dp, bot, NUTELLA)                      # корректный код, но в базе нет
     assert len(session.names()) > before
     assert db.execute("SELECT COUNT(*) c FROM meals WHERE user_id=?", (uid,)).fetchone()["c"] == 0
+
+
+@pytest.mark.parametrize("chat_logs_food", [True, False])
+async def test_barcode_miss_photo_reply_saves_own_product(db, monkeypatch, chat_logs_food):
+    from tests.test_photo_flow import _drain, _feed, _photo, build
+    from tests.test_refine import _press
+    from tests.test_routers_smoke import message
+
+    async def missing(code, transport=None):
+        return None
+
+    async def label(db, user, images):
+        assert len(images) == 1
+        return ({"name": "Творог", "kcal": 121, "protein": 17, "fat": 5, "carbs": 1.8,
+                 "nutrition_source": "label"}, 0.95, [])
+
+    monkeypatch.setattr(off, "fetch_barcode", missing)
+    monkeypatch.setattr(products_service, "parse_label", label)
+    monkeypatch.setattr(get_config(), "chat_logs_food", chat_logs_food)
+    bot, dp, _ = build(db)
+    uid = await onboard(dp, bot)
+    await send(dp, bot, NUTELLA)
+    pending = repo.latest_pending_input(db, uid, "barcode_label")
+    prompt_id = json.loads(pending["payload_json"])["prompt_id"]
+    reply = message("Пришли фото этикетки").model_copy(update={"message_id": prompt_id})
+    photo = _photo(bot, "barcode-label").model_copy(update={"reply_to_message": reply})
+    await _feed(dp, bot, photo)
+
+    draft = repo.latest_pending_input(db, uid, "product_draft")
+    assert json.loads(draft["payload_json"])["draft"]["barcode"] == NUTELLA
+    assert repo.food_by_barcode(db, NUTELLA, uid) is None
+    assert repo.latest_pending_input(db, uid, "barcode_label") is None
+    await _press(dp, bot, f"prod_save:{draft['id']}")
+    assert repo.food_by_barcode(db, NUTELLA, uid)["name_ru"] == "Творог"
+    assert repo.food_by_barcode(db, NUTELLA) is None
+    assert db.execute("SELECT COUNT(*) FROM meals WHERE user_id=?", (uid,)).fetchone()[0] == 0
+    await _drain()

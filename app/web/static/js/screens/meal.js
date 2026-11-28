@@ -10,6 +10,7 @@ import {
 } from '../ui.js';
 import { pickFood, toPayload } from '../food_picker.js';
 import { pickMealDateTime } from '../meal_datetime.js';
+import { barcodeLabelSheet } from './label.js';
 
 const G_MIN = 1;
 const G_MAX = 5000; // как на сервере (PATCH /items/:id)
@@ -318,7 +319,7 @@ export default async function render(root, ctx) {
       try { await api.post('/items/' + it.id + '/save_product', {}); haptic('success'); toast(t('meal.saved_prod'), 'ok'); } catch (e) { toast(e.message, 'error'); }
     }
     // Уточнение по упаковке: штрихкод → Open Food Facts → название и КБЖУ на 100 г, граммы остаются.
-    async function applyCode(raw) {
+    async function applyCode(raw, offerLabel = true) {
       const code = String(raw || '').replace(/\D/g, '');
       if (!validBarcode(code)) { toast(t('lbl.v_bad'), 'error'); return; }
       const stop = busyOverlay(t('lbl.searching'));
@@ -330,7 +331,12 @@ export default async function render(root, ctx) {
         toast(t('meal.refined') + ': ' + (m.items.find((i) => i.id === it.id)?.name || ''), 'ok');
       } catch (e) {
         stop();
-        toast(e.status === 404 ? t('meal.not_in_db') : e.message, 'error');
+        if (!ctx.alive()) return;
+        if (e.status === 404 && offerLabel) {
+          barcodeLabelSheet(code, (product) => {
+            if (product.barcode) applyCode(product.barcode, false);
+          });
+        } else toast(e.message, 'error');
       }
     }
     function typeCode() {

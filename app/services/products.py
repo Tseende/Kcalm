@@ -121,6 +121,13 @@ async def parse_label(db: sqlite3.Connection, user, image_b64: str | list[str]
     return draft, confidence, notes
 
 
+def attach_scanned_barcode(draft: dict, notes: list[str], code: str) -> tuple[dict, list[str]]:
+    read_code = draft.get("barcode")
+    if read_code and read_code.zfill(14) != code.zfill(14):
+        notes = [*notes, "Штрихкод на фото отличается от отсканированного. Сверьте упаковку."]
+    return {**draft, "barcode": code}, notes
+
+
 # ------------------------------------------------------------------ Open Food Facts
 
 _NUTRIENTS = ("kcal", "protein", "fat", "carbs")

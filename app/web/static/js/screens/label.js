@@ -1,15 +1,31 @@
 // Новый продукт по упаковке: сканер штрихкода, фото этикетки (до 4) или цифры вручную -> черновик -> сохранить
 import { api } from '../api.js';
-import { h, icon, tile, toast, haptic, nav, mainButton, pageHead, compressImage, busyOverlay, codeInput } from '../ui.js';
+import { h, icon, tile, toast, haptic, nav, mainButton, pageHead, compressImage, busyOverlay, codeInput, sheet } from '../ui.js';
 import { scanBarcode, decodeFile, validBarcode } from '../scanner.js';
 import { productForm } from './product.js';
 import { t } from '../i18n.js';
 
 const MAX = 4;
 
-export default async function render(root) {
+export function barcodeLabelSheet(barcode, onSaved) {
+  const content = h('div');
+  const panel = sheet({ title: t('prod.new'), content, onClose: () => cleanup() });
+  const cleanup = renderLabel(content, { barcode, onSaved: (product) => {
+    panel.close();
+    onSaved(product);
+  } });
+}
+
+export default function render(root) {
+  return renderLabel(root);
+}
+
+function renderLabel(root, { barcode = null, onSaved = null } = {}) {
   const view = h('div', { class: 'screen' });
   const photos = []; // [{file, url}]
+  let fallbackCode = barcode;
+  let active = true;
+  let activeForm = null;
   const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: () => add(camera) });
   const gallery = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => add(gallery) });
   const codeShot = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: () => fromShot() });
@@ -40,18 +56,23 @@ export default async function render(root) {
         photos.length < MAX ? h('button', { class: 'btn btn-secondary', type: 'button', onclick: () => gallery.click() }, icon('image', 20), t('lbl.gallery')) : null),
       h('button', { class: 'btn btn-primary btn-block', type: 'button', onclick: recognize }, icon('sparkles', 20), t('lbl.recognize'))) : null;
     start.replaceChildren(...[
-      h('div', { class: 'hero' },
+      !fallbackCode ? h('div', { class: 'hero' },
         h('span', { class: 'hero-ico' }, icon('barcode', 34)),
         h('div', { class: 'hero-title' }, t('lbl.hero')),
-        h('div', { class: 'hero-sub' }, t('lbl.hero_sub'))),
-      option('barcode', 'blue', t('lbl.scan'), t('lbl.scan_sub'), scan, true),
-      option('camera', 'green', t('lbl.shoot'), t('lbl.shoot_sub', { n: MAX }), () => camera.click()),
+        h('div', { class: 'hero-sub' }, t('lbl.hero_sub'))) : h('div', { class: 'hint-card', role: 'status' },
+        h('div', { class: 'row-title' }, t('lbl.not_in_db')),
+        h('div', { class: 'muted small' }, fallbackCode)),
+      !onSaved ? option('barcode', 'blue', t('lbl.scan'), t('lbl.scan_sub'), scan, !fallbackCode) : null,
+      option('camera', 'green', t('lbl.shoot'), t('lbl.shoot_sub', { n: MAX }), () => camera.click(), !!fallbackCode),
+      fallbackCode && !photos.length ? h('button', { class: 'btn btn-secondary', type: 'button',
+        onclick: () => gallery.click() }, icon('image', 20), t('lbl.gallery')) : null,
       shots,
-      h('button', { class: 'btn-link center', type: 'button', onclick: () => { manual.hidden = !manual.hidden; if (!manual.hidden) barcodeIn.focus(); } }, t('lbl.manual')),
-      manual].filter(Boolean));
+      !onSaved ? h('button', { class: 'btn-link center', type: 'button', onclick: () => { manual.hidden = !manual.hidden; if (!manual.hidden) barcodeIn.focus(); } }, t('lbl.manual')) : null,
+      !onSaved ? manual : null].filter(Boolean));
   }
 
-  view.append(pageHead(t('prod.new'), { parent: '/menu/products' }), start, out, camera, gallery, codeShot);
+  if (!onSaved) view.append(pageHead(t('prod.new'), { parent: '/menu/products' }));
+  view.append(start, out, camera, gallery, codeShot);
   root.append(view);
   paintStart();
 
@@ -83,7 +104,11 @@ export default async function render(root) {
     input.value = '';
     for (const f of files) {
       if (photos.length >= MAX) { toast(t('lbl.max', { n: MAX })); break; }
-      try { const file = await compressImage(f, 2000, 0.9); photos.push({ file, url: URL.createObjectURL(file) }); }
+      try {
+        const file = await compressImage(f, 2000, 0.9);
+        if (!active) return;
+        photos.push({ file, url: URL.createObjectURL(file) });
+      }
       catch (e) { toast(e.message, 'error'); }
     }
     paintStart();
@@ -91,14 +116,15 @@ export default async function render(root) {
 
   async function recognize() {
     if (!photos.length) return;
-    mainButton.hide();
+    if (!onSaved) mainButton.hide();
     const fd = new FormData();
     photos.forEach((p, i) => fd.append('photo', p.file, p.file.name || `label${i + 1}.jpg`));
+    if (fallbackCode) fd.append('barcode', fallbackCode);
     const stop = busyOverlay(t('lbl.reading'), photos.length > 1 ? t('lbl.sub_multi') : t('lbl.sub_one'));
     try {
       const r = await api.post('/products/label', fd, { timeout: 120000 });
       stop();
-      draft(r);
+      if (active) draft(r);
     } catch (e) { stop(); toast(e.message, 'error'); }
   }
 
@@ -107,43 +133,78 @@ export default async function render(root) {
     if (!code) { toast(t('lbl.v_empty'), 'error'); barcodeIn.focus(); return; }
     if (!validBarcode(code)) { toast(t('lbl.v_bad'), 'error'); return; }
     mainButton.hide();
+    fallbackCode = null;
     const stop = busyOverlay(t('lbl.searching'));
     try {
       const r = await api.get('/products/barcode/' + code);
       stop();
+      if (!active) return;
       haptic('success');
       draft({ draft: r.draft, notes: r.source === 'off' ? [t('lbl.off_note')] : [], existing_id: r.existing_id });
     } catch (e) {
       stop();
-      toast(e.status === 404 ? t('lbl.not_in_db') : e.message, 'error');
+      if (!active) return;
+      if (e.status === 404) {
+        fallbackCode = code;
+        paintStart();
+        start.querySelector('.opt.primary')?.focus();
+      } else {
+        paintStart();
+        toast(e.message, 'error');
+      }
     }
   }
 
   function draft(r) {
-    const form = productForm(r.draft || {});
+    activeForm?.destroy();
+    const form = activeForm = productForm(r.draft || {});
+    const saveButton = onSaved ? h('button', { class: 'btn btn-primary btn-block', type: 'button',
+      onclick: save }, t('lbl.save')) : null;
     let busy = false;
     async function save() {
       if (busy) return;
       const data = form.collect();
       if (!data) return;
-      busy = true; mainButton.setLoading(true);
+      busy = true;
+      if (saveButton) saveButton.disabled = true;
+      else mainButton.setLoading(true);
       try {
         const source = r.draft?.nutrition_source;
         const unchanged = ['kcal', 'protein', 'fat', 'carbs'].every((key) => data[key] === r.draft?.[key]);
-        await api.post('/products', { ...data, nutrition_source: unchanged ? source : null });
-        haptic('success'); toast(t('pf.saved'), 'ok'); mainButton.hide(); nav.replace('/menu/products');
-      } catch (e) { busy = false; mainButton.setLoading(false); toast(e.message, 'error'); }
+        const product = await api.post('/products', { ...data, nutrition_source: unchanged ? source : null });
+        if (!active) return;
+        haptic('success'); toast(t('pf.saved'), 'ok');
+        if (onSaved) onSaved(product);
+        else { mainButton.hide(); nav.replace('/menu/products'); }
+      } catch (e) {
+        if (!active) return;
+        busy = false;
+        if (saveButton) saveButton.disabled = false;
+        else mainButton.setLoading(false);
+        toast(e.message, 'error');
+      }
     }
     start.hidden = true;
     out.replaceChildren(...[
-      h('button', { class: 'btn-link back-link', type: 'button', onclick: () => { out.replaceChildren(); start.hidden = false; mainButton.hide(); } }, icon('back', 16), t('lbl.other')),
+      h('button', { class: 'btn-link back-link', type: 'button', onclick: () => {
+        form.destroy(); activeForm = null;
+        out.replaceChildren(); start.hidden = false;
+        if (!onSaved) mainButton.hide();
+      } }, icon('back', 16), t('lbl.other')),
       r.confidence != null ? h('div', { class: 'muted small' }, t('lbl.conf', { p: Math.round((r.confidence || 0) * 100) })) : null,
       r.existing_id ? h('div', { class: 'hint-card small' }, t('lbl.exists'), h('a', { href: '#/menu/product/' + r.existing_id }, t('lbl.open'))) : null,
       (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map((n) => h('li', null, n))) : null,
-      form.el].filter(Boolean));
-    mainButton.show(t('lbl.save'), save);
-    window.scrollTo({ top: 0 });
+      form.el, saveButton].filter(Boolean));
+    if (!onSaved) {
+      mainButton.show(t('lbl.save'), save);
+      window.scrollTo({ top: 0 });
+    }
   }
 
-  return () => { mainButton.hide(); photos.forEach((p) => URL.revokeObjectURL(p.url)); };
+  return () => {
+    active = false;
+    activeForm?.destroy();
+    if (!onSaved) mainButton.hide();
+    photos.forEach((p) => URL.revokeObjectURL(p.url));
+  };
 }

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -24,6 +25,8 @@ from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarku
 
 from app.chat_context import pending_thread
 from app.config import get_config
+from app.adapters import off
+from app.services import barcode
 
 log = logging.getLogger(__name__)
 NAMES = {"diary": "📒 Дневник", "support": "💬 Поговорить"}
@@ -253,6 +256,19 @@ class TopicMiddleware(BaseMiddleware):
         # Все свободные реплики и голосовые, а также вопросы по отчётам ведут в один разговор.
         conversational = isinstance(event, Message) and (
             bool(msg.text and not msg.text.startswith("/")) or msg.voice is not None or msg.audio is not None)
+        diary = topics.get("diary")
+        if conversational and msg.text and diary is not None and msg.message_thread_id == diary:
+            scanned = barcode.parse_barcode_message(msg.text)
+            if scanned and off.valid_barcode(scanned[0]):
+                conversational = False
+            else:
+                scope = pending_thread.set(diary)
+                try:
+                    draft = repo.latest_pending_input(self.service.db, profile["id"], "product_draft", 30)
+                finally:
+                    pending_thread.reset(scope)
+                if draft and json.loads(draft["payload_json"]).get("editing"):
+                    conversational = False
         ask_report = not isinstance(event, Message) and (getattr(event, "data", "") or "").startswith("rp:ask:")
         target = topics.get("support") if conversational or ask_report else None
         if target is not None:
