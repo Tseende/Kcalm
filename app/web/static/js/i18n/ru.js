@@ -514,6 +514,8 @@ export default {
   "lbl.exists": "Такой продукт у вас уже есть. ",
   "lbl.open": "Открыть",
   "lbl.save": "Сохранить продукт",
+  "lbl.continue": "Продолжить",
+  "lbl.check_data": "Проверьте название и заполните все поля КБЖУ.",
   // macro
   "macro.p": "Б",
   "macro.f": "Ж",

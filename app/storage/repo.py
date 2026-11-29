@@ -180,6 +180,19 @@ def create_product(conn: sqlite3.Connection, user_id: int, name: str, kcal: floa
     return food_id
 
 
+def save_scanned_product(conn: sqlite3.Connection, user_id: int, code: str,
+                         **fields) -> tuple[int, bool]:
+    """Вернуть личный продукт по штрихкоду или создать его. Второе значение — создан ли продукт."""
+    with write_transaction(conn):
+        if getattr(conn, "postgres", False):
+            conn.execute("SELECT id FROM users WHERE id=? FOR UPDATE", (user_id,))
+        row = food_by_barcode(conn, code, user_id)
+        if row is not None and row["owner_user_id"] == user_id:
+            return row["id"], False
+        fields["barcode"] = code
+        return create_product(conn, user_id, **fields), True
+
+
 def get_product(conn: sqlite3.Connection, user_id: int, product_id: int) -> sqlite3.Row | None:
     return conn.execute(
         """SELECT * FROM foods WHERE id=? AND owner_user_id=? AND deleted_at IS NULL""",

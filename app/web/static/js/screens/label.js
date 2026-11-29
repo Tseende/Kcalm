@@ -124,7 +124,9 @@ function renderLabel(root, { barcode = null, onSaved = null } = {}) {
     try {
       const r = await api.post('/products/label', fd, { timeout: 120000 });
       stop();
-      if (active) draft(r);
+      if (!active) return;
+      if (r.product) finish(r.product);
+      else draft(r);
     } catch (e) { stop(); toast(e.message, 'error'); }
   }
 
@@ -155,11 +157,20 @@ function renderLabel(root, { barcode = null, onSaved = null } = {}) {
     }
   }
 
+  function finish(product) {
+    haptic('success');
+    toast(t('pf.saved'), 'ok');
+    if (onSaved) onSaved(product);
+    else { mainButton.hide(); nav.replace('/menu/products'); }
+  }
+
   function draft(r) {
     activeForm?.destroy();
-    const form = activeForm = productForm(r.draft || {});
+    const scannedCode = fallbackCode;
+    const form = activeForm = productForm(r.draft || {}, { scannedCode });
+    const saveLabel = t(scannedCode ? 'lbl.continue' : 'lbl.save');
     const saveButton = onSaved ? h('button', { class: 'btn btn-primary btn-block', type: 'button',
-      onclick: save }, t('lbl.save')) : null;
+      onclick: save }, saveLabel) : null;
     let busy = false;
     async function save() {
       if (busy) return;
@@ -171,11 +182,10 @@ function renderLabel(root, { barcode = null, onSaved = null } = {}) {
       try {
         const source = r.draft?.nutrition_source;
         const unchanged = ['kcal', 'protein', 'fat', 'carbs'].every((key) => data[key] === r.draft?.[key]);
-        const product = await api.post('/products', { ...data, nutrition_source: unchanged ? source : null });
+        const product = await api.post('/products', { ...data, scanned_barcode: scannedCode,
+          nutrition_source: unchanged ? source : null });
         if (!active) return;
-        haptic('success'); toast(t('pf.saved'), 'ok');
-        if (onSaved) onSaved(product);
-        else { mainButton.hide(); nav.replace('/menu/products'); }
+        finish(product);
       } catch (e) {
         if (!active) return;
         busy = false;
@@ -193,10 +203,11 @@ function renderLabel(root, { barcode = null, onSaved = null } = {}) {
       } }, icon('back', 16), t('lbl.other')),
       r.confidence != null ? h('div', { class: 'muted small' }, t('lbl.conf', { p: Math.round((r.confidence || 0) * 100) })) : null,
       r.existing_id ? h('div', { class: 'hint-card small' }, t('lbl.exists'), h('a', { href: '#/menu/product/' + r.existing_id }, t('lbl.open'))) : null,
+      scannedCode ? h('div', { class: 'muted small' }, t('lbl.check_data')) : null,
       (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map((n) => h('li', null, n))) : null,
       form.el, saveButton].filter(Boolean));
     if (!onSaved) {
-      mainButton.show(t('lbl.save'), save);
+      mainButton.show(saveLabel, save);
       window.scrollTo({ top: 0 });
     }
   }

@@ -7,7 +7,7 @@ import { t } from '../i18n.js';
 const val = (v) => (v === null || v === undefined ? '' : v);
 
 /** Builds the form. Returns {el, collect()} where collect() returns payload or null (after toast). */
-export function productForm(p = {}) {
+export function productForm(p = {}, { scannedCode = null } = {}) {
   const name = h('input', { type: 'text', value: val(p.name), maxLength: 60, placeholder: t('pf.ph_name'), autocomplete: 'off', 'aria-label': t('common.name') });
   const brand = h('input', { type: 'text', value: val(p.brand), maxLength: 60, placeholder: t('pf.optional'), 'aria-label': t('pf.brand') });
   const kcal = numInput({ value: val(p.kcal), min: 0, max: 900, step: 1, 'aria-label': t('pf.a_kcal') });
@@ -15,7 +15,8 @@ export function productForm(p = {}) {
   const fat = numInput({ value: val(p.fat), min: 0, max: 100, step: 0.1, 'aria-label': t('pf.a_f') });
   const carb = numInput({ value: val(p.carbs), min: 0, max: 100, step: 0.1, 'aria-label': t('pf.a_c') });
   const dg = numInput({ value: val(p.default_grams), min: 1, max: 5000, step: 1, placeholder: t('pf.ph_dg'), 'aria-label': t('pf.default_portion') });
-  const barcode = codeInput({ value: val(p.barcode), placeholder: t('pf.optional'), 'aria-label': t('pf.barcode') });
+  const barcode = codeInput({ value: scannedCode ?? val(p.barcode), readOnly: scannedCode !== null,
+    placeholder: t('pf.optional'), 'aria-label': t('pf.barcode') });
   const un = h('input', { type: 'text', value: val(p.unit_name), maxLength: 30, placeholder: t('pf.ph_unit'), 'aria-label': t('pf.unit_name') });
   const ug = numInput({ value: val(p.unit_grams), min: 1, max: 5000, step: 1, placeholder: t('pf.ph_ug'), 'aria-label': t('pf.unit_g_aria') });
   let iconVal = FOOD_ICONS.includes(p.icon) ? p.icon : null;
@@ -75,7 +76,13 @@ export function productForm(p = {}) {
     if (!n) { toast(t('pf.v_name'), 'error'); name.focus(); return null; }
     const k = numVal(kcal);
     if (k === null || k < 0 || k > 900) { toast(t('pf.v_kcal'), 'error'); kcal.focus(); return null; }
-    const macros = [numVal(pr), numVal(fat), numVal(carb)];
+    const macroInputs = [pr, fat, carb];
+    const macros = macroInputs.map(numVal);
+    if (scannedCode !== null && macros.includes(null)) {
+      toast(t('lbl.check_data'), 'error');
+      macroInputs[macros.indexOf(null)].focus();
+      return null;
+    }
     if (macros.some((m) => m !== null && (m < 0 || m > 100))) { toast(t('pf.v_macros'), 'error'); return null; }
     if (macros.reduce((a, m) => a + (m || 0), 0) > 100.5) { toast(t('pf.v_sum'), 'error'); return null; }
     const bc = barcode.value.replace(/\D/g, '');

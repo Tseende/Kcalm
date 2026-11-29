@@ -26,6 +26,7 @@ from app.config import Config, get_config
 from app.domain import dishes as dishdom
 from app.domain import drinks as drinksdom
 from app.domain import manual as manualdom
+from app.domain import products as productdom
 from app.domain import water as waterdom
 from app.domain import weekgoal as weekgoaldom
 from app.domain import weighin
@@ -1408,15 +1409,20 @@ async def api_products(request: web.Request) -> web.Response:
 @routes.post("/api/products")
 async def api_product_create(request: web.Request) -> web.Response:
     db, user, _ = ctx(request)
-    data = clean_product(await read_json(request), partial=False)
-    name = data.pop("name")
+    raw = await read_json(request)
+    data = clean_product(raw, partial=False)
+    scanned_code = raw.get("scanned_barcode")
+    if scanned_code is not None and (not isinstance(scanned_code, str) or not off.valid_barcode(scanned_code)):
+        raise bad("Штрихкод не подходит: проверьте цифры.", "bad_barcode")
     try:
-        product_id = repo.create_product(db, user["id"], name, data.pop("kcal"),
-                                         data.pop("protein"), data.pop("fat"),
-                                         data.pop("carbs"), **data)
+        if scanned_code is not None:
+            product_id, created = repo.save_scanned_product(db, user["id"], scanned_code, **data)
+        else:
+            product_id = repo.create_product(db, user["id"], **data)
+            created = True
     except ValueError as e:
         raise bad(str(e), "bad_field") from None
-    return ok(product_json(repo.get_product(db, user["id"], product_id)), 201)
+    return ok(product_json(repo.get_product(db, user["id"], product_id)), 201 if created else 200)
 
 
 @routes.patch("/api/products/{id}")
@@ -1446,7 +1452,7 @@ MAX_LABEL_PHOTOS = 4
 
 @routes.post("/api/products/label")
 async def api_product_label(request: web.Request) -> web.Response:
-    """1–4 фото одного товара (лицевая сторона, таблица КБЖУ, штрихкод) → черновик продукта."""
+    """Фото упаковки → черновик, а при отсканированном коде и полных данных — личный продукт."""
     db, user, config = ctx(request)
     fn = service("products", "parse_label")
     form = await read_form(request, config.max_media_bytes)
@@ -1462,13 +1468,31 @@ async def api_product_label(request: web.Request) -> web.Response:
         draft, confidence, notes = await call(fn, db, user, [base64.b64encode(p).decode() for p in photos])
     except llm.LLMError as e:
         raise llm_failure(e, "Нет связи с моделью. Попробуйте ещё раз чуть позже.") from None
+    photo_code = draft.get("barcode")
     if code:
         draft, notes = service("products", "attach_scanned_barcode")(draft, notes, code)
     else:
         draft, notes = await call(service("products", "enrich_with_off"), draft, notes, db=db, user_id=user["id"])
-    return ok({"draft": {**product_json(draft), "id": None,
-                         "nutrition_source": draft.get("nutrition_source")}, "confidence": confidence,
-               "notes": notes})
+    result = {"draft": {**product_json(draft), "id": None,
+                        "nutrition_source": draft.get("nutrition_source")},
+              "confidence": confidence, "notes": notes}
+
+    if not code or (photo_code and photo_code.zfill(14) != code.zfill(14)):
+        return ok(result)
+    if productdom.draft_missing(draft):
+        return ok(result)
+    try:
+        product = clean_product(draft, partial=False)
+        warnings = productdom.check_values(*(product[key] for key in _MACRO_KEYS))
+    except ApiError as e:
+        result["notes"] = [*notes, e.message]
+        return ok(result)
+    if warnings:
+        result["notes"] = [*notes, *warnings]
+        return ok(result)
+    product_id, _ = repo.save_scanned_product(db, user["id"], code, **product)
+    result["product"] = product_json(repo.get_product(db, user["id"], product_id))
+    return ok(result)
 
 
 @routes.post("/api/products/parse")

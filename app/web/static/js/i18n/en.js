@@ -514,6 +514,8 @@ export default {
   "lbl.exists": "You already have this product. ",
   "lbl.open": "Open",
   "lbl.save": "Save product",
+  "lbl.continue": "Continue",
+  "lbl.check_data": "Check the name and fill in all nutrition fields.",
   // macro
   "macro.p": "P",
   "macro.f": "F",

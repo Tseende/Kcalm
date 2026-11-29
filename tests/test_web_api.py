@@ -1075,7 +1075,7 @@ async def test_products_endpoints(client, monkeypatch, fake_food):
     assert (await client.delete(f"/api/products/{pid}", headers=H)).status == 404
 
 
-async def test_barcode_miss_label_draft_can_be_saved_and_found(client, monkeypatch):
+async def test_barcode_miss_label_product_is_saved_before_meal_and_reused(client, db, monkeypatch):
     from app.adapters import off
     from app.services import products as productsvc
 
@@ -1088,7 +1088,7 @@ async def test_barcode_miss_label_draft_can_be_saved_and_found(client, monkeypat
 
     async def label(db, user, images):
         return ({"name": "Творог", "kcal": 121, "protein": 17, "fat": 5, "carbs": 1.8,
-                 "barcode": "5449000000996", "nutrition_source": "label"}, 0.95, [])
+                 "barcode": None, "nutrition_source": "label"}, 0.95, [])
 
     monkeypatch.setattr(off, "fetch_barcode", missing)
     monkeypatch.setattr(productsvc, "parse_label", label)
@@ -1100,13 +1100,56 @@ async def test_barcode_miss_label_draft_can_be_saved_and_found(client, monkeypat
     response = await client.post(label_url, headers=H, data=photo_form(jpeg(), barcode=code))
     assert response.status == 200
     body = await response.json()
-    assert body["draft"]["barcode"] == code and body["notes"]
-    saved = await client.post("/api/products", headers=H, json=body["draft"])
-    assert saved.status == 201
+    product = body["product"]
+    assert product["barcode"] == code
+    products_url = "/api/products"
+    assert (await (await client.get(products_url, headers=H)).json())["products"] == [product]
+
+    retry = await client.post(label_url, headers=H, data=photo_form(jpeg(), barcode=code))
+    assert retry.status == 200 and (await retry.json())["product"] == product
+
+    meal = await client.post("/api/meals/product", headers=H, json={**product, "grams": 200})
+    assert meal.status == 201 and (await meal.json())["kcal"] == 242
+
     found = await client.get(url, headers=H)
     assert found.status == 200
-    assert (await found.json())["existing_id"] == (await saved.json())["id"]
+    result = await found.json()
+    assert result["existing_id"] == product["id"]
+    assert result["draft"]["nutrition_source"] == "label"
+    assert (await (await client.get(products_url, headers=H)).json())["products"] == [product]
     assert calls == [code]
+
+    add_user(db, 1002)
+    assert (await client.get(url, headers=auth(1002))).status == 404
+
+
+@pytest.mark.parametrize("override", [
+    {"protein": None},
+    {"barcode": "5449000000996"},
+    {"kcal": 799},
+])
+async def test_scanned_label_requires_review_for_missing_or_conflicting_data(client, monkeypatch, override):
+    from app.services import products as productsvc
+
+    code = "3017620422003"
+
+    async def label(db, user, images):
+        return ({"name": "Творог", "kcal": 121, "protein": 17, "fat": 5, "carbs": 1.8,
+                 "barcode": None, "nutrition_source": "label", **override}, 0.95, [])
+
+    monkeypatch.setattr(productsvc, "parse_label", label)
+    response = await client.post("/api/products/label", headers=H, data=photo_form(jpeg(), barcode=code))
+    assert response.status == 200
+    result = await response.json()
+    assert "product" not in result and result["draft"]["barcode"] == code
+    products_url = "/api/products"
+    assert (await (await client.get(products_url, headers=H)).json())["products"] == []
+
+    corrected = {**result["draft"], "kcal": 121, "protein": 17, "barcode": None, "scanned_barcode": code}
+    invalid = await client.post(products_url, headers=H, json={**corrected, "scanned_barcode": 123})
+    assert invalid.status == 400
+    saved = await client.post(products_url, headers=H, json=corrected)
+    assert saved.status == 201 and (await saved.json())["barcode"] == code
 
 
 async def test_products_are_private(client, db):

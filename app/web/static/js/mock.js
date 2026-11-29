@@ -435,6 +435,16 @@ function applyMockScreen({ date, metrics }) {
   body.set(date, bd);
 }
 
+function saveMockProduct(b) {
+  const { scanned_barcode: code, ...data } = b;
+  const existing = code ? products.find((p) => p.barcode === code) : null;
+  if (existing) return existing;
+  const p = { id: nid(), brand: null, default_grams: null, unit_name: null, unit_grams: null, times_used: 0,
+    ...data, barcode: code || data.barcode || null };
+  products.unshift(p);
+  return p;
+}
+
 const routes = [
   ['GET', /^\/referral$/, () => ({ link: 'https://t.me/example_bot?start=r_demo2345', invites_left: 2, freezes: 1, streak: 4, rewards_cap_left: 9, welcome: {status: 'onboarded', days: 1, target: 3, deadline: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10)}, invited: [{name: L('Аня', 'Anna'), status: 'rewarded'}] })],
   ['GET', /^\/me$/, () => onbPending ? { onboarded: false, onboarding_skipped: onbSkipped, user: { first_name: L('Аня', "Anna") } } : ({
@@ -568,20 +578,25 @@ const routes = [
     return recalcMeal(x);
   }, 201],
   ['GET', /^\/products$/, (m, q) => ({ products: products.filter((p) => !q.q || (p.name + ' ' + (p.brand || '')).toLowerCase().includes(q.q.toLowerCase())) })],
-  ['POST', /^\/products$/, (m, q, b) => { const p = { id: nid(), brand: null, default_grams: null, unit_name: null, unit_grams: null, barcode: null, times_used: 0, ...b }; products.unshift(p); return p; }, 201],
+  ['POST', /^\/products$/, (m, q, b) => saveMockProduct(b), 201],
   ['PATCH', /^\/products\/(\d+)$/, (m, q, b) => { const p = products.find((x) => x.id === +m[1]); if (!p) throw notFound(); return Object.assign(p, b); }],
   ['DELETE', /^\/products\/(\d+)$/, (m) => { products = products.filter((x) => x.id !== +m[1]); return null; }],
   ['POST', /^\/transcribe$/, async () => { await sleep(800); return { text: L('овсянка на молоке 250 г и банан', 'oatmeal with milk 250 g and a banana') }; }],
   ['POST', /^\/products\/parse$/, async (m, q, b) => { await sleep(500); return { name: L('Творог 5%', 'Cottage cheese 5%'), per: '100g', kcal: 121, protein: 17, fat: 5, carbs: 1.8 }; }],
-  ['POST', /^\/products\/label$/, async () => {
+  ['POST', /^\/products\/label$/, async (m, q, b) => {
     await sleep(1500);
+    const code = b.get('barcode');
+    const draft = { name: L('Кефир 2,5%', "Kefir 2.5%"), brand: L('Простоквашино', "Prostokvashino"), kcal: 53, protein: 2.9, fat: 2.5, carbs: 4, default_grams: 250, unit_name: L('стакан', "glass"), unit_grams: 250, barcode: code };
     return {
-      draft: { name: L('Кефир 2,5%', "Kefir 2.5%"), brand: L('Простоквашино', "Prostokvashino"), kcal: 53, protein: 2.9, fat: 2.5, carbs: 4, default_grams: 250, unit_name: L('стакан', "glass"), unit_grams: 250, barcode: null },
+      draft,
+      ...(code ? { product: saveMockProduct({ ...draft, scanned_barcode: code }) } : {}),
       confidence: 0.86, notes: [L('Значения указаны на 100 мл, принята плотность 1 г/мл.', "Values are given per 100 ml, a density of 1 g/ml is assumed."), L('Вес упаковки не найден.', "Package weight not found.")],
     };
   }],
   ['GET', /^\/products\/barcode\/(\d+)$/, async (m) => {
     await sleep(700);
+    const own = products.find((p) => p.barcode === m[1]);
+    if (own) return { source: 'user', existing_id: own.id, draft: own };
     if (m[1] === '0000000000000') throw notFound();
     return { source: 'off', existing_id: null, draft: { name: L('Кефир 2,5%', "Kefir 2.5%"), brand: L('Простоквашино', "Prostokvashino"), kcal: 53, protein: 2.9, fat: 2.5, carbs: 4, default_grams: 250, unit_name: L('стакан', "glass"), unit_grams: 250, barcode: m[1] } };
   }],
