@@ -107,8 +107,11 @@ def product_json(product) -> dict:
 def target_values(user, target, water_goal: int) -> dict:
     if user["onboarding_skipped"]:
         return {"kcal": None, "protein": None, "fat": None, "carbs": None, "water_ml": water_goal}
+    protein = (target["protein_g"] or 0) if target else 0
+    if target and not protein and target["reason"] != "manual":
+        protein = 120
     return {"kcal": int(target["kcal_target"]) if target else 0,
-            "protein": _int(target["protein_g"] or 0) if target else 0,
+            "protein": _int(protein),
             "fat": _int(target["fat_g"] or 0) if target else 0,
             "carbs": _int(target["carbs_g"] or 0) if target else 0,
             "water_ml": water_goal}

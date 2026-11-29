@@ -16,8 +16,9 @@ from app.domain import safety as safetydom
 from app.services import safety as safetysvc
 from app.services import water as watersvc
 from app.services.craving import week_lines as craving_week_lines
-from app.domain.targets import (INTAKE_COVERAGE, MIN_AGE, MIN_BMI, adaptive_tdee, bmi,
-                                compute_target, ewma_dated, kcal_floor_check, pal_from_pa,
+from app.domain.targets import (ADAPTIVE_WINDOW_DAYS, INTAKE_COVERAGE, MIN_AGE, MIN_BMI,
+                                adaptive_tdee, bmi,
+                                ewma_dated, kcal_floor_check, target_macros,
                                 value_at_or_before, weekly_slope)
 from app.services import referral, report
 from app.services.food import meal_type_ru
@@ -621,8 +622,8 @@ def weekly_report(db: sqlite3.Connection, uid: int, today: date | None = None,
     flags = safetysvc.assess(db, user, today)
     lines += safetysvc.weekly_lines(db, user, today, flags)
     lines += craving_week_lines(db, uid, frm, to)
-    # Адаптивный TDEE требует до 14 дней, а сам отчёт остаётся недельным.
-    adaptive_from = (today - timedelta(days=13)).isoformat()
+    # Окно расчёта расхода независимо от периода отчёта.
+    adaptive_from = (today - timedelta(days=ADAPTIVE_WINDOW_DAYS - 1)).isoformat()
     adaptive_to = today.isoformat()
     adaptive_meals = repo.range_meals(db, uid, adaptive_from, adaptive_to)
     adaptive_by_day: dict[str, list] = {}
@@ -644,39 +645,36 @@ def weekly_report(db: sqlite3.Connection, uid: int, today: date | None = None,
         rate = user["target_rate_kg_week"] or 0
         if age < MIN_AGE or current_bmi < MIN_BMI:
             rate = max(rate, 0.0)                      # без дефицита, как при онбординге
+        first_day = repo.first_weight_day(db, uid)
         res = adaptive_tdee(wp, intake_covered, target,
                             rate_kg_week=rate,
                             goal_weight_kg=user["goal_weight_kg"],
                             last_review_day=repo.last_adaptive_review_ordinal(db, uid),
-                            today=today.toordinal())
+                            today=today.toordinal(),
+                            first_weight_day=first_day.toordinal() if first_day else None)
         frozen = safetydom.freeze_target_decrease(flags, care)
         if res.new_target and frozen and res.new_target < target:
             lines.append("🎯 Цель по калориям не снижаю: сейчас важнее самочувствие.")
         elif res.new_target:
-            t = compute_target(
-                sex=user["sex"], age=age, weight_kg=weight_kg, height_cm=height_cm,
-                pal=pal_from_pa(user["activity_pa"]), rate_kg_week=rate,
-                goal_weight_kg=user["goal_weight_kg"],
-            )
             # адаптация не должна уводить цель ниже безопасного минимума
             new_kcal, raised = kcal_floor_check(res.new_target, user["sex"], age,
                                                 weight_kg, height_cm)
             new_kcal = int(round(new_kcal))
-            # углеводы добираем до новой нормы, иначе БЖУ расходятся с ккал
-            carbs = max(50.0, round((new_kcal - 4 * t.protein_g - 9 * t.fat_g) / 4, 1))
+            protein, fat, carbs = target_macros(new_kcal, weight_kg, user["goal_weight_kg"])
             if new_kcal == int(target):
                 lines.append("🎯 Цель по факту сходится с текущей, оставляю как есть.")
             else:
-                repo.insert_target(db, uid, to, new_kcal, t.protein_g, t.fat_g,
+                repo.insert_target(db, uid, to, new_kcal, protein, fat,
                                    carbs, res.tdee_est,
                                    res.reason + ("_floor" if raised else ""))
                 lines.append(f"🎯 Пересчитал цель по факту: {int(target)} → {new_kcal} ккал/день")
             if raised:
                 lines.append("⚠️ По данным цель получалась ниже безопасного минимума — "
                              "оставил минимум. Если вес не идёт вниз, лучше обсудить питание с врачом.")
-        elif res.need_more_days or res.need_more_weighs:
-            need = res.need_more_days or res.need_more_weighs
-            lines.append(f"🎯 Цель не трогаю: нужно ещё ~{need} дней данных")
+        elif res.need_more_weighs:
+            lines.append(f"🎯 Для пересчёта нужны замеры веса ещё за {res.need_more_weighs} дн.")
+        elif res.need_more_days:
+            lines.append(f"🎯 Цель не трогаю: {res.reason}, нужно ещё {res.need_more_days} дн.")
     if as_lines:
         return lines
     return "\n".join(lines)[:4000]

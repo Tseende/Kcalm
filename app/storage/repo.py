@@ -35,7 +35,8 @@ def update_user(conn: sqlite3.Connection, user_id: int, **fields) -> None:
     conn.commit()
 
 
-CURRENT_TARGET_SQL = "SELECT * FROM targets_history WHERE user_id = ? ORDER BY valid_from DESC LIMIT 1"
+CURRENT_TARGET_SQL = """SELECT * FROM targets_history WHERE user_id = ?
+   ORDER BY valid_from DESC, id DESC LIMIT 1"""
 
 
 def current_target(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:
@@ -1250,6 +1251,15 @@ def save_sleep(conn: sqlite3.Connection, user_id: int, wake_date: str,
         full_vals,
     )
     conn.commit()
+
+
+def first_weight_day(conn: sqlite3.Connection, user_id: int) -> date | None:
+    row = conn.execute(
+        """SELECT local_date FROM body_measurements WHERE user_id=? AND weight_kg IS NOT NULL
+           ORDER BY local_date LIMIT 1""",
+        (user_id,),
+    ).fetchone()
+    return date.fromisoformat(row["local_date"]) if row else None
 
 
 def weight_series(conn: sqlite3.Connection, user_id: int, from_date: str,

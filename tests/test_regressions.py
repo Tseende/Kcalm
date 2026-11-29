@@ -54,9 +54,9 @@ def test_value_at_or_before():
 
 
 def test_adaptive_review_not_more_often_than_weekly():
-    days = list(range(100, 114))
+    days = list(range(100, 128))
     weights = [(d, 90.0 - 0.05 * (d - 100)) for d in days]
-    intake = {d: 1800 for d in days[:12]}
+    intake = {d: 1800 for d in days}
     fresh = targets.adaptive_tdee(weights, intake, 1900, last_review_day=days[-1] - 3,
                                   today=days[-1])
     assert fresh.new_target is None and "раза в неделю" in fresh.reason

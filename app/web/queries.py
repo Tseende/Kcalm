@@ -175,7 +175,7 @@ def series(db: sqlite3.Connection, user: sqlite3.Row, start: date, n: int) -> li
         (repo.TREND_WEIGHT_SQL, (uid, "1900-01-01", t)),
         (repo.SLEEP_SERIES_SQL, (uid, f, t)),
         (repo.ACTIVITY_SERIES_SQL, (uid, f, t)),
-        ("SELECT valid_from, kcal_target FROM targets_history WHERE user_id=? ORDER BY valid_from", (uid,)),
+        ("SELECT valid_from, kcal_target FROM targets_history WHERE user_id=? ORDER BY valid_from, id", (uid,)),
     )
     meals: dict[str, dict] = {}
     incomplete_days = set()

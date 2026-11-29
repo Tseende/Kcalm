@@ -80,7 +80,7 @@ def day_facts(db: sqlite3.Connection, user, day: str) -> dict:
         (repo.DAY_TOTALS_SQL, (uid, day)),
         (repo.DAY_MEALS_SQL, (uid, day)),
         (CRAVINGS_OF_DAY_SQL, (uid, day, next_day)),
-        ("""SELECT t.kcal_target, t.protein_g AS protein_target,
+        (f"""SELECT t.kcal_target, t.protein_g AS protein_target,
                   a.steps, a.active_kcal, a.active_minutes, a.avg_hr, a.resting_hr,
                   s.duration_min, s.score, s.awake_min, s.deep_min,
                   (SELECT COALESCE(SUM(ml), 0) FROM water_log
@@ -88,8 +88,7 @@ def day_facts(db: sqlite3.Connection, user, day: str) -> dict:
                   (SELECT weight_kg FROM body_measurements WHERE user_id=? AND weight_kg IS NOT NULL
                    ORDER BY local_date DESC LIMIT 1) AS latest_weight
            FROM (SELECT 1 AS sentinel) base
-           LEFT JOIN (SELECT kcal_target, protein_g FROM targets_history WHERE user_id=?
-                      ORDER BY valid_from DESC LIMIT 1) t ON TRUE
+           LEFT JOIN ({repo.CURRENT_TARGET_SQL}) t ON TRUE
            LEFT JOIN (SELECT steps, active_kcal, active_minutes, avg_hr, resting_hr
                       FROM activity_daily WHERE user_id=? AND local_date=? LIMIT 1) a ON TRUE
            LEFT JOIN (SELECT duration_min, score, awake_min, deep_min

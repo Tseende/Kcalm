@@ -144,16 +144,71 @@ def test_macros_on_goal_weight():
     assert t.protein_g == 128.0 and t.fat_g >= 64.0
 
 
+def test_macros_without_goal_weight():
+    target = targets.compute_target("male", 35, 90, 178, 1.75, -0.5)
+    assert (target.protein_g, target.fat_g) == (144.0, 72.0)
+    assert 4 * target.protein_g + 9 * target.fat_g + 4 * target.carbs_g == pytest.approx(
+        target.kcal_target, abs=0.2
+    )
+
+
+def test_macros_without_goal_weight_fit_high_weight_calorie_target():
+    target = targets.compute_target("female", 40, 300, 155, 1.25, -0.7)
+    assert target.carbs_g >= 50
+    assert 4 * target.protein_g + 9 * target.fat_g + 4 * target.carbs_g == pytest.approx(
+        target.kcal_target, abs=1
+    )
+
+
+@pytest.mark.parametrize(("kcal", "carbs"), [(100, 25.0), (0, 0.0), (-1, 0.0)])
+def test_macros_below_minimum_carbohydrate_calories(kcal, carbs):
+    assert targets.target_macros(kcal, 100, None) == (0.0, 0.0, carbs)
+
+
+def test_mini_app_shows_fallback_protein_for_old_automatic_target(db):
+    from app.web.serializers import targets_json
+
+    uid = repo.create_user(db, 1)
+    user = repo.get_user_by_tg(db, 1)
+    repo.insert_target(db, uid, "2026-11-28", 2500, 0, 0, 625, 3050, "profile")
+    assert targets_json(db, user)["protein"] == 120
+
+    repo.insert_target(db, uid, "2026-11-28", 2500, 0, 80, 445, 3050, "manual")
+    assert targets_json(db, user)["protein"] == 0
+
+
+def test_current_target_uses_last_update_on_the_same_day(db):
+    from datetime import date
+
+    from app.services import insights
+    from app.web import queries
+
+    uid = repo.create_user(db, 1)
+    repo.insert_target(db, uid, "2026-11-28", 2200, 120, 65, 280, 2700, "profile")
+    repo.insert_target(db, uid, "2026-11-28", 2100, 125, 65, 255, 2700, "manual")
+    repo.insert_target(db, uid, "2026-11-27", 2300, 120, 65, 305, 2800, "profile")
+
+    current = repo.current_target(db, uid)
+    assert (current["kcal_target"], current["reason"]) == (2100, "manual")
+
+    user = repo.get_user_by_tg(db, 1)
+    facts = insights.day_facts(db, user, "2026-11-28")
+    assert (facts["kcal_target"], facts["protein_target"]) == (2100, 125)
+    days = queries.series(db, user, date(2026, 11, 27), 2)
+    assert [day["target_kcal"] for day in days] == [2300, 2100]
+
+
 def test_adaptive_tdee_synthetic():
-    days = [float(i) for i in range(14)]
-    weights = [100 - 0.06 * d for d in days]
-    intake = {d: 2100 for d in days}
-    res = targets.adaptive_tdee(list(zip(days, weights)), intake, 2100)
-    assert res.tdee_est and abs(res.tdee_est - 2560) <= 130
+    weights = [(day, 100 - 0.06 * day) for day in range(0, 28, 3)]
+    intake = {day: 2100 for day in range(28)}
+    intake[27] = 4400
+    # Данные вне окна не участвуют в расчёте расхода.
+    res = targets.adaptive_tdee([(-1, 110), *weights, (28, 115)], intake, 2100, today=27)
+    assert res.tdee_est == 2562
 
 
 def test_adaptive_tdee_cap_150():
-    days = [float(i) for i in range(14)]
+    days = list(range(28))
     weights = [100 - 0.06 * d for d in days]
     intake = {d: 2100 for d in days}
     res = targets.adaptive_tdee(list(zip(days, weights)), intake, 1500)
@@ -163,6 +218,26 @@ def test_adaptive_tdee_cap_150():
 def test_adaptive_tdee_not_enough_data():
     res = targets.adaptive_tdee([(0, 100), (1, 99)], {}, 2100)
     assert res.new_target is None and res.need_more_weighs
+
+
+def test_adaptive_tdee_waits_three_weeks():
+    weights = [(d, 100.0) for d in range(21)]
+    intake = {d: 2100 for d in range(22)}
+
+    early = targets.adaptive_tdee(weights, intake, 2100, today=20)
+    assert early.new_target is None and early.need_more_days == 1
+    due = targets.adaptive_tdee(weights, intake, 2100, today=21)
+    assert due.tdee_est == 2100
+
+
+def test_adaptive_tdee_requires_enough_days_inside_window():
+    weights = [(d, 100.0) for d in range(0, 28, 3)]
+    intake = {d: 2100 for d in range(-2, 19)}
+    res = targets.adaptive_tdee(weights, intake, 2100, today=27)
+    assert res.new_target is None and res.need_more_days == 1
+
+    res = targets.adaptive_tdee([(d, 100.0) for d in range(7)] * 2, intake, 2100)
+    assert res.new_target is None and res.need_more_weighs == 1
 
 
 def test_ewma_and_ols_gaps():

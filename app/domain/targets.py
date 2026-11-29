@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from statistics import median
 
 log = logging.getLogger(__name__)
 
@@ -14,6 +15,10 @@ MAX_RATE = 0.7            # кг/нед — быстрее не предлага
 FULL_DEFICIT_DISTANCE = 5.0   # кг до цели, ближе которых дефицит гасится
 ZERO_DEFICIT_DISTANCE = 1.0
 REVIEW_MIN_DAYS = 6       # адаптивный пересмотр цели — раз в неделю (с запасом в день)
+ADAPTIVE_WINDOW_DAYS = 28
+ADAPTIVE_MIN_HISTORY_DAYS = 21
+ADAPTIVE_MIN_WEIGH_DAYS = 8
+ADAPTIVE_MIN_INTAKE_DAYS = math.ceil(0.70 * ADAPTIVE_WINDOW_DAYS)
 INTAKE_COVERAGE = 0.8     # день учитывается в адаптивном TDEE, если записано ≥80 % цели
 MIN_AGE = 18              # младше — только поддержание веса, дефицит не считаем
 MIN_BMI = 18.5            # ниже — дефицит не предлагаем, цель не опускаем под этот ИМТ
@@ -130,8 +135,10 @@ def compute_target(sex: str, age: int, weight_kg: float, height_cm: float,
                 (FULL_DEFICIT_DISTANCE - ZERO_DEFICIT_DISTANCE)
     adjustment *= taper
 
-    kcal = kcal_floor_check(tee + adjustment, sex, age, weight_kg, height_cm)
-    return _macros(kcal, tee, goal_weight_kg, taper)
+    kcal, raised = kcal_floor_check(tee + adjustment, sex, age, weight_kg, height_cm)
+    protein, fat, carbs = target_macros(kcal, weight_kg, goal_weight_kg)
+    return Target(kcal_target=kcal, protein_g=protein, fat_g=fat, carbs_g=carbs,
+                  tdee_est=tee, floor_applied=raised, taper_factor=round(taper, 2))
 
 
 def kcal_floor_check(kcal: float, sex: str, age: int, weight_kg: float,
@@ -145,19 +152,20 @@ def kcal_floor_check(kcal: float, sex: str, age: int, weight_kg: float,
     return int(round(kcal)), False
 
 
-def _macros(kcal: int | tuple[int, bool], tdee_est: int,
-            goal_weight_kg: float | None, taper: float) -> Target:
-    if isinstance(kcal, tuple):
-        kcal_val, raised = kcal
+def target_macros(kcal: int, weight_kg: float,
+                  goal_weight_kg: float | None) -> tuple[float, float, float]:
+    protein_per_kg, fat_per_kg = 1.6, 0.8
+    min_carbs_g = min(50.0, max(0.0, kcal) / 4)
+    if goal_weight_kg is None:
+        # На большом текущем весе БЖУ должны укладываться в цель по калориям.
+        kcal_per_kg = 4 * protein_per_kg + 9 * fat_per_kg
+        macro_weight = max(0.0, min(weight_kg, (kcal - 4 * min_carbs_g) / kcal_per_kg))
     else:
-        kcal_val, raised = int(kcal), False
-    goal = goal_weight_kg or 0
-    protein = round(1.6 * goal, 1)
-    fat = round(0.8 * goal, 1)
-    carbs = max(50.0, round((kcal_val - 4 * protein - 9 * fat) / 4, 1))
-    return Target(kcal_target=kcal_val, protein_g=protein, fat_g=fat,
-                  carbs_g=carbs, tdee_est=tdee_est, floor_applied=raised,
-                  taper_factor=round(taper, 2))
+        macro_weight = goal_weight_kg
+    protein = round(protein_per_kg * macro_weight, 1)
+    fat = round(fat_per_kg * macro_weight, 1)
+    carbs = max(min_carbs_g, round((kcal - 4 * protein - 9 * fat) / 4, 1))
+    return protein, fat, carbs
 
 
 # ---------------------------------------------------------------- тренд веса
@@ -223,7 +231,7 @@ class AdaptiveTdee:
     tdee_est: int | None
     new_target: int | None
     reason: str
-    need_more_days: int | None = None   # сколько дней еды ещё нужно
+    need_more_days: int | None = None   # сколько дней истории или записей еды не хватает
     need_more_weighs: int | None = None
 
 
@@ -233,31 +241,47 @@ def adaptive_tdee(weight_points: list[tuple[float, float]],  # (день, кг)
                   rate_kg_week: float = -0.5,
                   goal_weight_kg: float | None = None,
                   last_review_day: float | None = None,
-                  today: float | None = None) -> AdaptiveTdee:
-    """Пересчёт раз в неделю (не раньше чем через 6 дней); ±150 ккал за раз;
-    данных мало — не трогать цель."""
-    ref_day = today if today is not None else (weight_points[-1][0] if weight_points else None)
+                  today: float | None = None,
+                  *, first_weight_day: float | None = None) -> AdaptiveTdee:
+    """Пересчёт по 28 календарным дням при достаточной истории. Шаг цели ±150 ккал."""
+    ref_day = today if today is not None else max((d for d, _ in weight_points), default=None)
     if last_review_day is not None and ref_day is not None and \
             ref_day - last_review_day < REVIEW_MIN_DAYS:
         return AdaptiveTdee(None, None, "пересмотр не чаще раза в неделю")
 
-    recent = weight_points[-14:]
-    if len(recent) < 7:
+    if ref_day is None:
         return AdaptiveTdee(None, None, "недостаточно взвешиваний",
-                            need_more_weighs=7 - len(recent))
-    if len(intake_by_day) < 10:
-        return AdaptiveTdee(None, None, "недостаточно дней еды",
-                            need_more_days=10 - len(intake_by_day))
+                            need_more_weighs=ADAPTIVE_MIN_WEIGH_DAYS)
 
-    days = [d for d, _ in recent]
-    weights = [w for _, w in recent]
+    window_start = ref_day - ADAPTIVE_WINDOW_DAYS + 1
+    weights_by_day: dict[float, list[float]] = {}
+    for day, weight in weight_points:
+        if window_start <= day <= ref_day:
+            weights_by_day.setdefault(day, []).append(weight)
+    if len(weights_by_day) < ADAPTIVE_MIN_WEIGH_DAYS:
+        return AdaptiveTdee(None, None, "недостаточно взвешиваний",
+                            need_more_weighs=ADAPTIVE_MIN_WEIGH_DAYS - len(weights_by_day))
+
+    if first_weight_day is None:
+        first_weight_day = min(d for d, _ in weight_points)
+    history_days = ref_day - first_weight_day
+    if history_days < ADAPTIVE_MIN_HISTORY_DAYS:
+        return AdaptiveTdee(None, None, "история веса короче трёх недель",
+                            need_more_days=math.ceil(ADAPTIVE_MIN_HISTORY_DAYS - history_days))
+
+    intake = [kcal for day, kcal in intake_by_day.items() if window_start <= day <= ref_day]
+    if len(intake) < ADAPTIVE_MIN_INTAKE_DAYS:
+        return AdaptiveTdee(None, None, "недостаточно дней еды",
+                            need_more_days=ADAPTIVE_MIN_INTAKE_DAYS - len(intake))
+
+    days = sorted(weights_by_day)
+    weights = [median(weights_by_day[d]) for d in days]
     slope_day = ols_slope(days, weights)
     if slope_day is None:
         return AdaptiveTdee(None, None, "недостаточно взвешиваний")
 
-    avg_intake = sum(intake_by_day.values()) / len(intake_by_day)
     deficit = -slope_day * KCAL_PER_KG                 # trend<0 → deficit>0
-    tdee_est = int(round(avg_intake + deficit))
+    tdee_est = int(round(median(intake) + deficit))
 
     rate = max(-MAX_RATE, min(MAX_RATE, rate_kg_week))
     adjustment = rate * KCAL_PER_KG / 7

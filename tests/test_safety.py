@@ -134,9 +134,12 @@ def _fill_flat_weight_and_light_meals(db, uid, today: date, kcal_per_day=1400):
     half = kcal_per_day // 2
     calc = MealCalculation(items=[], kcal_total=half, kcal_low=half, kcal_high=half,
                            protein_g=10, fat_g=10, carbs_g=10, method="db", confidence=0.9)
-    for i in range(13):
+    first_day = (today - timedelta(days=35)).isoformat()
+    repo.save_body_measurement(db, uid, first_day, {"weight_kg": 85.0}, "manual", 0.9)
+    for i in range(28):
         day = (today - timedelta(days=i)).isoformat()
-        repo.save_body_measurement(db, uid, day, {"weight_kg": 85.0}, "manual", 0.9)
+        if i <= 18 and i % 2 == 0:
+            repo.save_body_measurement(db, uid, day, {"weight_kg": 85.0}, "manual", 0.9)
         for t in ("09:00", "19:00"):
             repo.save_meal(db, uid, f"{day} {t}:00", day, t, "lunch", "text", calc)
 
