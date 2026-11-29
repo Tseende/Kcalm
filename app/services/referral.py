@@ -36,6 +36,7 @@ START_PREFIX = "r_"
 _PAYLOAD_RE = re.compile(r"^r_([a-z0-9]{4,32})$", re.IGNORECASE)
 
 SHARE_TEXT = "Приглашаю в дневник питания! После настройки ты получишь заморозку серии. Она поможет сохранить серию, если пропустишь день."
+PUBLIC_FULL_TEXT = "Все места для входа по обычной ссылке уже заняты."
 INVALID_TEXT = "Эта ссылка-приглашение не работает. Попроси друга прислать новую."
 EXHAUSTED_TEXT = "Приглашения по этой ссылке закончились. Попроси друга прислать новую."
 WELCOME_LINE = ("🎁 Тебя пригласил друг, доступ открыт. После настройки тебя ждёт в подарок заморозка серии: "
@@ -155,7 +156,9 @@ async def bot_username(bot) -> str:
 
 def has_access(db: sqlite3.Connection, tg_id: int, cfg=None) -> bool:
     """Допущен тот, кто проходит Config.is_allowed, или тот, кому выдан доступ по приглашению."""
-    return (cfg or get_config()).is_allowed(tg_id) or repo.has_access_grant(db, tg_id)
+    cfg = cfg or get_config()
+    return (cfg.is_allowed(tg_id) or repo.has_access_grant(db, tg_id)
+            or bool(cfg.public_signup_limit and repo.get_user_by_tg(db, tg_id)))
 
 
 def redeem(db: sqlite3.Connection, tg_id: int, code: str, first_name: str | None = None, cfg=None) -> str:

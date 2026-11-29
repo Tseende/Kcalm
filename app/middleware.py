@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from app.config import get_config
 from app.llm import client as llm_client
 from app.services import referral
+from app.storage import repo
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +65,13 @@ async def _admitted(event, user, data) -> bool:
         return True
     code = _start_code(event)
     if code is None:
+        limit = get_config().public_signup_limit
+        if (limit and isinstance(event, Message) and event.chat.type == "private" and event.text
+                and event.text.strip().partition(" ")[0].split("@")[0].lower() == "/start"):
+            if repo.claim_public_signup(db, user.id, limit):
+                return True
+            await notify(event, referral.PUBLIC_FULL_TEXT)
+            return None
         return False
     status = referral.redeem(db, user.id, code, getattr(user, "first_name", None))
     if status == "granted":
@@ -86,7 +94,7 @@ class AccessMiddleware(BaseMiddleware):
         if user is None:
             return await handler(event, data)
         config = get_config()
-        if config.allow_public_bot and user.id not in config.allowed_ids and data.get("db") is not None:
+        if config.allow_public_bot and not config.public_signup_limit and user.id not in config.allowed_ids and data.get("db") is not None:
             code = _start_code(event)
             if code:
                 referral.redeem(data["db"], user.id, code, user.first_name, config)

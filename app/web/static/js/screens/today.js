@@ -389,7 +389,7 @@ export default async function render(root, ctx) {
           remove.disabled = false;
         }
       },
-    }, t('common.delete'));
+    }, h('span', { class: 'meal-swipe-label' }, icon('trash', 18), t('common.delete')));
     const row = h('button', {
       class: 'row meal-row', type: 'button', 'aria-label': label,
       onclick: () => {
@@ -415,43 +415,68 @@ export default async function render(root, ctx) {
       else remove.setAttribute('aria-hidden', 'true');
     }
 
-    let start = null;
-    let dragging = false;
-    row.addEventListener('touchstart', (e) => {
-      start = e.touches.length === 1 ? e.touches[0] : null;
-    }, { passive: true });
-    row.addEventListener('touchmove', (e) => {
-      if (!start || e.touches.length !== 1) return;
-      const touch = e.touches[0];
-      const dx = touch.clientX - start.clientX;
-      const dy = touch.clientY - start.clientY;
-      if (!dragging) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
-        if (Math.abs(dx) <= Math.abs(dy) * 1.5 || (dx > 0 && openMealActions !== actions)) { start = null; return; }
-        dragging = true;
-        element.classList.add('is-dragging');
-        if (openMealActions !== actions) openMealActions?.close();
+    let gesture = null;
+    let suppressSwipeClick = false;
+    element.addEventListener('click', (e) => {
+      if (suppressSwipeClick && e.detail > 0) {
+        e.preventDefault();
+        e.stopPropagation();
       }
-      if (e.cancelable) e.preventDefault();
-      const width = remove.offsetWidth;
-      const offset = (openMealActions === actions ? -width : 0) + dx;
-      row.style.setProperty('--meal-swipe-offset', `${Math.max(-width, Math.min(0, offset))}px`);
-    }, { passive: false });
+    }, true);
+    row.addEventListener('dragstart', (e) => e.preventDefault());
+    element.addEventListener('pointerdown', (e) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      suppressSwipeClick = false;
+      gesture = { id: e.pointerId, x: e.clientX, y: e.clientY, open: openMealActions === actions, width: 0 };
+    });
+    element.addEventListener('pointermove', (e) => {
+      if (gesture?.id !== e.pointerId || !e.buttons) return;
+      const dx = e.clientX - gesture.x;
+      const dy = e.clientY - gesture.y;
+      if (!gesture.width) {
+        const horizontal = Math.abs(dx);
+        const vertical = Math.abs(dy);
+        if (vertical >= 12 && vertical > horizontal * 1.35) {
+          gesture = null;
+          return;
+        }
+        if (horizontal < 8 || horizontal <= vertical * 1.35) return;
+        if (dx > 0 && !gesture.open) { gesture = null; return; }
+        // Start from the visible position if the previous animation is still settling.
+        gesture.offset = element.getBoundingClientRect().right - row.getBoundingClientRect().right;
+        gesture.width = remove.offsetWidth;
+        suppressSwipeClick = true;
+        element.setPointerCapture(e.pointerId);
+        element.classList.add('is-dragging');
+        if (!gesture.open) openMealActions?.close();
+      }
+      const distance = Math.max(0, Math.min(gesture.width, gesture.offset - dx));
+      element.style.setProperty('--meal-swipe-distance', `${distance}px`);
+    });
 
     function finishSwipe(e) {
-      const touch = e.changedTouches[0];
-      if (start && dragging && e.type === 'touchend' && touch.identifier === start.identifier) {
-        if (e.cancelable) e.preventDefault();
-        const dx = touch.clientX - start.clientX;
-        if (Math.abs(dx) >= 28) setRevealed(dx < 0);
+      if (gesture?.id !== e.pointerId) return;
+      const swipe = gesture;
+      gesture = null;
+      if (!swipe.width) return;
+      if (e.type === 'pointerup') {
+        const distance = swipe.offset + swipe.x - e.clientX;
+        const threshold = swipe.width * (swipe.open ? .65 : .35);
+        const reveal = distance >= threshold;
+        setRevealed(reveal);
+        if (reveal && !swipe.open) haptic('selection');
       }
-      start = null;
-      dragging = false;
       element.classList.remove('is-dragging');
-      row.style.removeProperty('--meal-swipe-offset');
+      element.style.removeProperty('--meal-swipe-distance');
     }
-    row.addEventListener('touchend', finishSwipe, { passive: false });
-    row.addEventListener('touchcancel', finishSwipe, { passive: true });
+    element.addEventListener('pointerup', finishSwipe);
+    element.addEventListener('pointercancel', finishSwipe);
+    element.addEventListener('lostpointercapture', (e) => {
+      if (e.target === element) finishSwipe(e);
+    });
+    element.addEventListener('pointerleave', (e) => {
+      if (gesture?.id === e.pointerId && !gesture.width) gesture = null;
+    });
     element.addEventListener('keydown', (e) => {
       if (e.key === 'Delete' && e.target === row) {
         e.preventDefault();

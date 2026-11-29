@@ -23,6 +23,7 @@ class Config(BaseSettings):
     telegram_bot_token: str = ""
     allowed_tg_ids: str = ""          # "123456,789" — пусто = whitelist выключен (dev)
     allow_public_bot: bool = False
+    public_signup_limit: int = Field(default_factory=lambda: 10 if os.getenv("RENDER_SERVICE_NAME") == "kcalm" else 0, ge=0)
     referral_friend_days: int = Field(0, ge=0)
     referral_inviter_days: int = Field(0, ge=0)
     openrouter_api_key: str = ""
@@ -118,8 +119,8 @@ class Config(BaseSettings):
         return out
 
     def is_allowed(self, tg_id: int) -> bool:
-        """Единое правило доступа для бота и Mini App: публичный бот пускает всех, иначе только whitelist."""
-        return self.allow_public_bot or tg_id in self.allowed_ids
+        """Безусловный доступ. Места ограниченного набора и приглашения проверяются в БД."""
+        return (self.allow_public_bot and not self.public_signup_limit) or tg_id in self.allowed_ids
 
     @property
     def picooc_owner_id(self) -> int | None:
@@ -139,7 +140,7 @@ class Config(BaseSettings):
                 f"Не заполнены обязательные ключи в .env: {', '.join(missing)}. "
                 "Смотри .env.example."
             )
-        if not self.allowed_ids and not self.allow_public_bot:
+        if not self.allowed_ids and not self.allow_public_bot and not self.public_signup_limit:
             raise SystemExit(
                 "ALLOWED_TG_IDS обязателен для приватного дневника. "
                 "Для осознанно публичного теста задай ALLOW_PUBLIC_BOT=true."

@@ -2001,6 +2001,23 @@ def set_ref_code(conn: sqlite3.Connection, user_id: int, code: str) -> bool:
     return cur.rowcount == 1
 
 
+def claim_public_signup(conn, tg_id: int, limit: int) -> bool:
+    """Persist the grant and an anonymous place count together, including across account deletion."""
+    with write_transaction(conn):
+        if getattr(conn, "postgres", False):
+            conn.execute("SELECT pg_advisory_xact_lock(730214018)")
+        if has_access_grant(conn, tg_id) or get_user_by_tg(conn, tg_id):
+            return True
+        used = conn.execute("SELECT COUNT(*) FROM audit_events WHERE event_type = 'public_signup'").fetchone()[0]
+        if used >= limit:
+            return False
+        grant = conn.execute("INSERT OR IGNORE INTO access_grants (tg_id) VALUES (?)", (tg_id,))
+        if grant.rowcount:
+            conn.execute("INSERT INTO audit_events (entity_type, entity_id, event_type) "
+                         "VALUES ('signup_slot', ?, 'public_signup')", (used + 1,))
+        return True
+
+
 def has_access_grant(conn: sqlite3.Connection, tg_id: int) -> bool:
     return conn.execute("SELECT 1 FROM access_grants WHERE tg_id = ?", (tg_id,)).fetchone() is not None
 

@@ -20,6 +20,8 @@ services:
         sync: false
       - key: OPENROUTER_API_KEY
         sync: false
+      - key: PUBLIC_SIGNUP_LIMIT
+        value: "10"
       - key: ALLOWED_TG_IDS
         sync: false
       - key: ALLOW_PUBLIC_BOT     # true только для осознанного публичного теста; иначе пускаем лишь ALLOWED_TG_IDS

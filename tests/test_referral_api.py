@@ -81,3 +81,44 @@ async def test_public_invitation_in_app_and_bot(db, make_client, tmp_path):
         assert await middleware(handler, message, {'db': db})
     assert repo.get_user_by_id(db, uid)['invites_left'] == 1
     assert len(repo.list_referrals(db, uid)) == 2
+
+
+async def test_ten_ordinary_signups_share_bot_and_mini_app_quota(db, cfg, make_client):
+    cfg.public_signup_limit = 10
+    cfg.allow_public_bot = True
+    add_user(db, 6010)
+    client = await make_client()
+    for tg_id in range(6000, 6010):
+        user = User(id=tg_id, is_bot=False, first_name='Друг')
+        if tg_id % 2:
+            message = Message(message_id=1, date=int(time.time()), chat=Chat(id=tg_id, type='private'),
+                              from_user=user, text='/start')
+            assert await _admitted(message, user, {'db': db})
+        assert (await client.get('/api/me', headers=signed(tg_id))).status == 200
+    assert (await client.get('/api/me', headers=signed(6010))).status == 200
+    assert (await client.get('/api/me', headers=signed(6011))).status == 401
+    assert (await client.get('/api/me', headers=signed(6000))).status == 200
+    assert not repo.has_access_grant(db, 6011)
+
+
+def test_concurrent_signups_cannot_claim_the_last_slot_twice(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app.db import connect, migrate
+
+    path = tmp_path / 'signups.db'
+    db = connect(path)
+    migrate(db)
+    db.close()
+    ready = Barrier(2)
+
+    def claim(tg_id):
+        conn = connect(path)
+        try:
+            ready.wait(timeout=5)
+            return repo.claim_public_signup(conn, tg_id, 1)
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(claim, [7101, 7102])) == [False, True]

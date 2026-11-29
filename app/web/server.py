@@ -162,7 +162,7 @@ def whitelisted(config: Config, tg_id: int) -> bool:
 
 def admit_by_invite(db, config: Config, tg_id: int, first_name: str, start_param) -> None:
     """Доступ по приглашению для Mini App; иначе ApiError 401 not_allowed (текст берётся из ответа)."""
-    if repo.has_access_grant(db, tg_id):
+    if referral.has_access(db, tg_id, config):
         return
     code = referral.parse_payload(start_param if isinstance(start_param, str) else None)
     if code:
@@ -171,6 +171,10 @@ def admit_by_invite(db, config: Config, tg_id: int, first_name: str, start_param
             return
         if status in referral.REDEEM_TEXTS:
             raise ApiError(401, "not_allowed", referral.REDEEM_TEXTS[status])
+    if config.public_signup_limit and not code:
+        if repo.claim_public_signup(db, tg_id, config.public_signup_limit):
+            return
+        raise ApiError(401, "not_allowed", referral.PUBLIC_FULL_TEXT)
     log.info("web: whitelist: %s отклонён", tg_id)
     # 401, а не 403: экран блокировки в приложении привязан к 401, а текст берётся из ответа
     raise ApiError(401, "not_allowed", "Доступ к тесту пока закрыт.")
@@ -204,7 +208,7 @@ async def auth_middleware(request: web.Request, handler):
             raise _unauthorized() from None
         tg_id = data["user"]["id"]
         first_name = str(data["user"].get("first_name") or "")
-        if config.allow_public_bot and tg_id not in config.allowed_ids:
+        if config.allow_public_bot and not config.public_signup_limit and tg_id not in config.allowed_ids:
             code = referral.parse_payload(data.get("start_param"))
             if code:
                 referral.redeem(db, tg_id, code, first_name, config)
