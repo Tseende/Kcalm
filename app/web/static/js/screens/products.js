@@ -2,7 +2,7 @@
 import { api } from '../api.js';
 import { drinkLabel } from '../drink_picker.js';
 import { assetUrl, drinkPic, foodPic, foodPicKey, foodGroupOf, FOOD_GROUPS, groupLabel } from '../pics.js';
-import { h, icon, tile, nav, pageHead, sheet, skeletonCards, emptyState, errorState, debounce, fmtN, mainButton, macroChips } from '../ui.js';
+import { h, haptic, icon, tile, nav, pageHead, sheet, skeletonCards, emptyState, errorState, debounce, fmtN, mainButton, macroChips, onHorizontalSwipe } from '../ui.js';
 import { COLUMNS, TILES } from '../food_atlas.js';
 import { t, tn } from '../i18n.js';
 
@@ -38,8 +38,8 @@ function cataloguePic(product, useAtlas, observer) {
 
 
 export default async function render(root, ctx) {
-  const view = h('div', { class: 'screen' });
-  const list = h('div', { class: 'stack' });
+  const view = h('div', { class: 'screen products-screen' });
+  const list = h('div', { class: 'stack products-results' });
   const chips = h('div', { class: 'chips scroll', role: 'tablist', 'aria-label': t('prod.cats') });
   const search = h('input', { type: 'search', placeholder: t('prod.search_ph'), 'aria-label': t('common.search'), autocomplete: 'off', oninput: debounce(() => load(), 250) });
   view.append(
@@ -52,7 +52,26 @@ export default async function render(root, ctx) {
 
   let all = [];
   let catalog = [];
+  let productsQuery = null;
   let cat = null;
+  let categories = [];
+
+  function selectCategory(key) {
+    if (cat === key) return;
+    cat = key;
+    search.placeholder = key === DRINKS ? t('prod.search_drink') : t('prod.search_ph');
+    if (key === DRINKS) list.replaceChildren();
+    paint();
+    if (key === DRINKS || productsQuery !== search.value.trim()) load();
+  }
+
+  onHorizontalSwipe(list, (dir) => {
+    const next = categories.indexOf(cat) + dir;
+    if (next < 0 || next >= categories.length) return;
+    selectCategory(categories[next]);
+    haptic('selection');
+    window.scrollTo({ top: 0 });
+  });
   const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
       if (!isIntersecting || !target.isConnected) continue;
@@ -78,10 +97,15 @@ export default async function render(root, ctx) {
       groups.set(g, (groups.get(g) || 0) + 1);
     }
     if (cat && cat !== DRINKS && !groups.has(cat)) cat = null;
-    const mk = (key, text) => h('button', { type: 'button', role: 'tab', class: 'chip' + (cat === key ? ' active' : ''), 'aria-selected': String(cat === key),
-      onclick: () => { cat = key; search.placeholder = key === DRINKS ? t('prod.search_drink') : t('prod.search_ph'); paint(); load(); } }, text);
+    const tabs = [[null, t('prod.all', { n: all.length })],
+      ...ORDER.filter((g) => groups.has(g)).map((g) => [g, `${groupLabel(g)} ${groups.get(g)}`]),
+      [DRINKS, t('add.drinks')]];
+    categories = tabs.map(([key]) => key);
     const keepX = chips.scrollLeft;
-    chips.replaceChildren(mk(null, t('prod.all', { n: all.length })), ...ORDER.filter((g) => groups.has(g)).map((g) => mk(g, `${groupLabel(g)} ${groups.get(g)}`)), mk(DRINKS, t('add.drinks')));
+    chips.replaceChildren(...tabs.map(([key, text]) => h('button', {
+      type: 'button', role: 'tab', class: 'chip' + (cat === key ? ' active' : ''),
+      'aria-selected': String(cat === key), onclick: () => selectCategory(key),
+    }, text)));
     // Лента пересобирается при выборе: возвращаем прокрутку и держим выбранную вкладку на виду.
     chips.scrollLeft = keepX;
     const selected = chips.querySelector('.chip.active');
@@ -94,6 +118,12 @@ export default async function render(root, ctx) {
     if (cat === DRINKS) return;
     const shown = cat ? all.filter((p) => p.group === cat) : all;
     const shared = cat ? catalog.filter((p) => p.group === cat) : catalog;
+    if (!shown.length && !shared.length) {
+      list.replaceChildren(search.value.trim()
+        ? emptyState('search', t('common.not_found'), t('common.try_other'))
+        : emptyState('package', t('prod.empty_title'), t('prod.empty_text')));
+      return;
+    }
     const rows = h('div', { class: 'list tiles prod-list' });
     const row = (p, fromCatalog = false) => h('button', { class: 'row prod-row', type: 'button',
       onclick: () => fromCatalog
@@ -133,7 +163,7 @@ export default async function render(root, ctx) {
   // Напитки: готовый каталог с калориями на 100 мл; тап открывает ввод напитка с этим выбором.
   async function loadDrinks() {
     const q = search.value.trim().toLowerCase();
-    if (!list.children.length) list.replaceChildren(skeletonCards(3, 64));
+    if (!list.children.length) list.replaceChildren(h('div', { inert: true }, skeletonCards(3, 64)));
     try {
       const { drinks } = await api.get('/drinks');
       if (!ctx.alive() || cat !== DRINKS || q !== search.value.trim().toLowerCase()) return;
@@ -149,25 +179,20 @@ export default async function render(root, ctx) {
         h('span', { class: 'row-sub' }, d.sizes.join(' / ') + ' ' + t('unit.ml') + (d.sugar ? t('prod.sugar') : ''))),
       h('span', { class: 'prod-kcal' }, h('b', null, fmtN(Math.round(d.kcal_100))), h('span', null, t('unit.kcal') + ' / 100 ' + t('unit.ml')))))),
       h('div', { class: 'footnote' }, t('prod.approx')));
-    } catch (e) { if (ctx.alive()) errorState(list, e, loadDrinks); }
+    } catch (e) { if (ctx.alive() && cat === DRINKS && q === search.value.trim().toLowerCase()) errorState(list, e, loadDrinks); }
   }
 
   async function load() {
     if (cat === DRINKS) return loadDrinks();
     const q = search.value.trim();
-    if (!list.children.length) list.replaceChildren(skeletonCards(3, 64));
+    if (!list.children.length) list.replaceChildren(h('div', { inert: true }, skeletonCards(3, 64)));
     try {
       const { products, catalog: matches = [] } = await api.get('/products', { q, catalog: q.length >= 2 ? 1 : undefined });
       if (!ctx.alive() || cat === DRINKS || q !== search.value.trim()) return;
       const grouped = (p) => ({ ...p, group: foodGroupOf(p.name, p.icon, p.brand) });
       all = products.map(grouped);
       catalog = matches.map(grouped);
-      if (!products.length && !matches.length) {
-        paint();
-        list.replaceChildren(q ? emptyState('search', t('common.not_found'), t('common.try_other'))
-          : emptyState('package', t('prod.empty_title'), t('prod.empty_text')));
-        return;
-      }
+      productsQuery = q;
       paint();
     } catch (e) { if (ctx.alive() && cat !== DRINKS && q === search.value.trim()) errorState(list, e, load); }
   }

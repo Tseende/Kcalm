@@ -235,6 +235,26 @@ export function macroChips({ p, f, c }, { unit = '', extra = null, cls = '', pil
     defs.map(([k, letter, v]) => h('span', { class: 'mac ' + k }, h('i'), `${letter} ${fmtN(v)}${unit}`)), extra);
 }
 
+// A left swipe advances, a right swipe goes back. Native scrolling and zoom remain enabled.
+export function onHorizontalSwipe(el, onSwipe, enabled = () => true) {
+  let start = null;
+  el.addEventListener('touchstart', (e) => {
+    start = enabled() && e.touches.length === 1 ? e.touches[0] : null;
+  }, { passive: true });
+  el.addEventListener('touchcancel', () => { start = null; }, { passive: true });
+  el.addEventListener('touchend', (e) => {
+    const first = start;
+    start = null;
+    const last = e.changedTouches[0];
+    if (!first || !enabled() || e.touches.length || first.identifier !== last?.identifier) return;
+    const dx = last.clientX - first.clientX;
+    const dy = last.clientY - first.clientY;
+    if (Math.abs(dx) <= 60 || Math.abs(dx) <= Math.abs(dy) * 1.5) return;
+    if (e.cancelable) e.preventDefault();
+    onSwipe(dx < 0 ? 1 : -1);
+  }, { passive: false });
+}
+
 /** Переключатель дня «‹ дата ›»: стрелки, тап по дате (к сегодня) и свайп по шапке. onChange(date, dir): dir -1 назад, +1 вперёд. */
 export function dateSwitch(initial, onChange) {
   let cur = initial;

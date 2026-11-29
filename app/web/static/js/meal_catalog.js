@@ -3,7 +3,7 @@ import { drinkLabel, loadDrinks } from './drink_picker.js';
 import { foodLine } from './food_picker.js';
 import { t } from './i18n.js';
 import { drinkPic, foodPic } from './pics.js';
-import { h, haptic, icon, reducedMotion, sectionTitle, tile } from './ui.js';
+import { h, haptic, icon, onHorizontalSwipe, reducedMotion, sectionTitle, tile } from './ui.js';
 
 const QUICK_SHOWN = 3;
 const FOLD = (value) => value.toLowerCase().replaceAll('ё', 'е');
@@ -28,7 +28,6 @@ export function mealCatalog({ alive, canRepeat, repeatRow, addFood, addDrink, ad
   let loadingFoods = false;
   let request = 0;
   let timer = null;
-  let swipeStart = null;
   let swipeAnimation = null;
   const query = h('input', {
     type: 'search', placeholder: t('add.catalog_search'), 'aria-label': t('add.catalog_search'),
@@ -54,22 +53,8 @@ export function mealCatalog({ alive, canRepeat, repeatRow, addFood, addDrink, ad
     else if (right > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = right - tabs.clientWidth;
   }
 
-  result.addEventListener('touchstart', (e) => {
-    swipeStart = !tabs.hidden && e.touches.length === 1 ? e.touches[0] : null;
-  }, { passive: true });
-  result.addEventListener('touchcancel', () => { swipeStart = null; }, { passive: true });
-  result.addEventListener('touchend', (e) => {
-    const start = swipeStart;
-    swipeStart = null;
-    if (!start || tabs.hidden || e.touches.length) return;
-    const end = e.changedTouches[0];
-    if (start.identifier !== end.identifier) return;
-    const dx = end.clientX - start.clientX;
-    const dy = end.clientY - start.clientY;
-    if (Math.abs(dx) <= 60 || Math.abs(dx) <= Math.abs(dy) * 1.5) return;
-    if (e.cancelable) e.preventDefault();
+  onHorizontalSwipe(result, (dir) => {
     const options = visibleTabs();
-    const dir = dx < 0 ? 1 : -1;
     const next = options[options.findIndex(([key]) => key === tab) + dir];
     if (!next) return;
     selectTab(next[0]);
@@ -78,7 +63,7 @@ export function mealCatalog({ alive, canRepeat, repeatRow, addFood, addDrink, ad
       { opacity: 0.6, transform: `translateX(${dir * 12}px)` },
       { opacity: 1, transform: 'none' },
     ], { duration: 180, easing: 'ease-out' });
-  }, { passive: false });
+  }, () => !tabs.hidden);
 
   function entry(name, subtitle, picture, onClick) {
     return h('button', { type: 'button', class: 'row row-btn', onclick: () => {

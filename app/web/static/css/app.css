@@ -611,6 +611,8 @@ button.frow > .ico:last-child { flex: none; color: color-mix(in srgb, var(--c-hi
 .mac { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .mac i { width: 6px; height: 6px; border-radius: 50%; background: var(--c-hint); }
 .mac.p i { background: var(--c-p); } .mac.f i { background: var(--c-f); } .mac.c i { background: var(--c-c); }
+.products-screen { min-height: calc(var(--kb-visible-h) - var(--safe-t) - var(--safe-b) - 76px); }
+.products-results { flex: 1; touch-action: pan-y pinch-zoom; }
 .prod-kcal { display: flex; flex-direction: column; align-items: flex-end; flex: none; line-height: 1.1; }
 .prod-kcal b { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .prod-kcal span { font-size: 11px; color: var(--c-hint); }
