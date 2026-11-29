@@ -5,7 +5,7 @@ import os
 
 from pathlib import Path
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.timeutils import validate_hhmm, validate_timezone
@@ -92,6 +92,14 @@ class Config(BaseSettings):
     @classmethod
     def _valid_cutoff(cls, value: str) -> str:
         return validate_hhmm(value)
+
+    @model_validator(mode="after")
+    def _set_default_webapp_url(self) -> Config:
+        if not self.webapp_url and (self.web_enabled or self.webhook_base_url):
+            base_url = self.webhook_base_url or os.environ.get("RENDER_EXTERNAL_URL", "")
+            if base_url.startswith("https://"):
+                self.webapp_url = base_url.rstrip("/") + "/app/"
+        return self
 
     @property
     def keepalive_hours_effective(self) -> float:

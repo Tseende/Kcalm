@@ -1,4 +1,4 @@
-"""Усиление перед закрытым тестом: доступ, лимит модели, обработчики ошибок, онбординг,
+"""Усиление перед закрытым тестом: доступ, лимит модели, обработчики ошибок,
 миграция посуды, удаление данных, ввод API, картинки, вывод и безопасность.
 
 Сети нет: модель отключена в conftest, бот работает на FakeSession."""
@@ -28,7 +28,6 @@ from app.db import MIGRATIONS_DIR, connect, migrate, _set_version, user_version
 from app.domain import craving as cravingdom
 from app.llm import client as llm
 from app.middleware import AccessMiddleware
-from app.routers import onboarding as onb
 from app.services import charts, insights
 from app.services import food as foodsvc
 from app.services import profile as profilesvc
@@ -355,100 +354,6 @@ async def test_followup_failure_is_logged_not_raised(db, monkeypatch):
     monkeypatch.setattr(scheduler, "dispatch_craving_followups", bad_followups)
     await scheduler.dispatch_due_reminders(db, FakeBot(),
                                            now_utc=datetime(2026, 10, 30, 12, 0, tzinfo=timezone.utc))
-
-
-# ------------------------------------------------------------------ 5. онбординг
-
-@pytest.mark.parametrize("text,expected", [
-    ("м", "м"), ("М", "м"), ("муж", "м"), ("мужской", "м"), ("male", "м"), ("m", "м"),
-    ("ж", "ж"), ("жен", "ж"), ("женский", "ж"), ("F", "ж"), ("woman", "ж"),
-    ("ок", None), ("да", None), ("", None), ("не знаю", None), ("мм", None)])
-def test_parse_sex(text, expected):
-    assert onb.parse_sex(text) == expected
-
-
-def test_parsers_reject_garbage_and_out_of_range():
-    assert onb.parse_age("35") == 35 and onb.parse_age("abc") is None and onb.parse_age("500") is None
-    assert onb.parse_number("178", *onb.HEIGHT_RANGE) == 178
-    assert onb.parse_number("5000", *onb.HEIGHT_RANGE) is None
-    assert onb.parse_number("1", *onb.WEIGHT_RANGE) is None
-    assert onb.parse_number("nan", *onb.WEIGHT_RANGE) is None
-    assert onb.parse_number("inf", *onb.WEIGHT_RANGE) is None
-    assert onb.parse_number("92,4", *onb.WEIGHT_RANGE) == 92.4
-    assert onb.parse_tz("Europe/Moscow") == "Europe/Moscow" and onb.parse_tz("Нигде/Никак") is None
-    assert onb.parse_answer("tz", "ок", "Europe/Minsk") == "Europe/Minsk"
-    assert onb.parse_answer("tz", "мусор", "Europe/Minsk") is None
-
-
-async def _last(session) -> str:
-    return session.texts[-1]
-
-
-async def test_sex_ok_reasks_instead_of_defaulting(smoke_db):
-    bot, dp, session = build(smoke_db)
-    await send(dp, bot, "/start")
-    await send(dp, bot, "ок")
-    assert onb.SEX_HINT in await _last(session)
-    await send(dp, bot, "ж")
-    assert "Возраст" in await _last(session)
-
-
-async def test_invalid_answers_reask_with_hint_and_do_not_advance(smoke_db):
-    bot, dp, session = build(smoke_db)
-    await send(dp, bot, "/start")
-    for answer in ("м", "35"):
-        await send(dp, bot, answer)
-    await send(dp, bot, "5000")                              # рост
-    assert onb.RETRY_HINTS["height"] in await _last(session) and "Рост" in await _last(session)
-    await send(dp, bot, "178")
-    await send(dp, bot, "1")                                 # вес
-    assert onb.RETRY_HINTS["weight"] in await _last(session)
-    await send(dp, bot, "92.4")
-    await send(dp, bot, "ок")                                # темп
-    await send(dp, bot, "25:99")                             # кухня
-    assert onb.RETRY_HINTS["cutoff"] in await _last(session)
-
-
-async def test_invalid_timezone_reasks_and_ok_takes_default(smoke_db):
-    bot, dp, session = build(smoke_db)
-    for answer in ("/start", "м", "35", "178", "92.4", "ок", "ок", "2"):
-        await send(dp, bot, answer)
-    await send(dp, bot, "Нигде/Никак")
-    assert onb.TZ_HINT in await _last(session)
-    await send(dp, bot, "ок")
-    assert "Всё верно?" in await _last(session) and "Europe/Minsk" in await _last(session)
-    await send(dp, bot, "да")
-    assert repo.get_user_by_tg(smoke_db, 1)["tz"] == "Europe/Minsk"
-
-
-async def test_non_text_during_onboarding_repeats_question(smoke_db):
-    from aiogram.types import Update
-    bot, dp, session = build(smoke_db)
-    await send(dp, bot, "/start")
-    # «не текст»: сообщение без text (контакт)
-    from aiogram.types import Contact
-    msg = message(None, 1, contact=Contact(phone_number="1", first_name="x")).as_(bot)
-    from tests.test_routers_smoke import _ids
-    await dp.feed_update(bot, Update(update_id=next(_ids), message=msg))
-    assert "ответ текстом" in await _last(session) and "Пол" in await _last(session)
-    assert repo.get_user_by_tg(smoke_db, 1) is None
-
-
-async def test_edit_in_confirmation_validates_range(smoke_db):
-    bot, dp, session = build(smoke_db)
-    for answer in ("/start", "м", "35", "178", "92.4", "ок", "ок", "2", "ок"):
-        await send(dp, bot, answer)
-    assert "Всё верно?" in await _last(session)
-    await send(dp, bot, "рост 5000")
-    assert onb.RETRY_HINTS["height"] in await _last(session)
-    await send(dp, bot, "вес 1")
-    assert onb.RETRY_HINTS["weight"] in await _last(session)
-    await send(dp, bot, "пол ок")
-    assert onb.SEX_HINT in await _last(session)
-    await send(dp, bot, "рост 180")
-    assert "Обновил" in await _last(session)
-    await send(dp, bot, "да")
-    assert repo.get_user_by_tg(smoke_db, 1)["height_cm"] == 180
 
 
 # ------------------------------------------------------------------ 6. миграция 026 (посуда)

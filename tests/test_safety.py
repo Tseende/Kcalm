@@ -155,20 +155,18 @@ def test_adaptive_target_never_drops_below_floor(db):
 
 
 def test_onboarding_underweight_gets_no_deficit(db):
-    from app.routers.onboarding import _finish
-    data = {"sex": "ж", "age": 30, "height": 170, "weight": 48, "rate": "0.5",
-            "cutoff": "21:00", "activity": "2", "tz": "Europe/Minsk"}
-    uid, kcal, note = _finish(db, 5, data)
+    from app.services.onboarding import complete
+    result = complete(db, 5, {"sex": "female", "birth_year": 1996, "height_cm": 170,
+                              "weight_kg": 48, "rate_kg_week": 0.5})
     user = repo.get_user_by_tg(db, 5)
     assert user["target_rate_kg_week"] == 0
     assert user["goal_weight_kg"] == 48
-    assert "ИМТ" in note
+    assert any("ИМТ" in note for note in result["notes"])
 
 
 def test_onboarding_goal_weight_not_below_bmi_185(db):
-    from app.routers.onboarding import _finish
-    data = {"sex": "ж", "age": 30, "height": 170, "weight": 56, "rate": "0.7",
-            "cutoff": "21:00", "activity": "2", "tz": "Europe/Minsk"}
-    _finish(db, 6, data)
+    from app.services.onboarding import complete
+    complete(db, 6, {"sex": "female", "birth_year": 1996, "height_cm": 170,
+                     "weight_kg": 56, "rate_kg_week": 0.7})
     user = repo.get_user_by_tg(db, 6)
     assert user["goal_weight_kg"] == 53.5

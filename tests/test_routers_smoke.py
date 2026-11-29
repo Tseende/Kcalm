@@ -22,9 +22,11 @@ from aiogram.types import (CallbackQuery, Chat, File, Message, PhotoSize, Update
 
 from app.db import connect, migrate
 from app.middleware import AccessMiddleware
-from app.routers import commands, intake, onboarding
+from app.routers import commands, intake
 from app.services import food as foodsvc
+from app.services import onboarding
 from app.storage import repo
+from app.timeutils import local_today
 
 TOKEN = "42:TEST-TOKEN"
 _ids = itertools.count(1)
@@ -113,11 +115,12 @@ async def send(dp: Dispatcher, bot: Bot, text: str, uid: int = 1) -> None:
 
 
 async def onboard(dp: Dispatcher, bot: Bot, uid: int = 1) -> int:
-    for answer in ("/start", "м", "35", "178", "92.4", "ок", "ок", "2", "ок", "да"):
-        await send(dp, bot, answer, uid)
-    user = repo.get_user_by_tg(dp["db"], uid)
-    assert user and user["onboarded"] == 1, "онбординг не сохранил профиль"
-    return user["id"]
+    profile = onboarding.complete(dp["db"], uid, {
+        "sex": "male", "birth_year": local_today("Europe/Minsk").year - 35,
+        "height_cm": 178, "weight_kg": 92.4,
+    }, log_weight=False)
+    await send(dp, bot, "/start", uid)
+    return profile["uid"]
 
 
 async def test_onboarding_creates_profile_target_and_reminders(db):

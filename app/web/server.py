@@ -633,7 +633,7 @@ async def api_onboarding_skip(request: web.Request) -> web.Response:
 
 @routes.post("/api/onboarding")
 async def api_onboarding(request: web.Request) -> web.Response:
-    """Первичная настройка из Mini App: профиль, норма, напоминания. Логика общая с чатом."""
+    """Первичная настройка из Mini App: профиль, норма, напоминания."""
     db, config = request.app[DB], request.app[CONFIG]
     data = await read_json(request)
     user = repo.get_user_by_tg(db, request[REQUEST_TG_ID])

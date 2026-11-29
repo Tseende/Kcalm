@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import SendMessage, SendPhoto
 
 from app import config as config_mod
 from app.services import onboarding as svc
 from app.storage import repo
-from tests.test_routers_smoke import FakeSession, build, message, onboard, send  # noqa: F401
+from tests.test_routers_smoke import _press, build, send
 from tests.test_routers_smoke import db as smoke_db  # noqa: F401
 from tests.test_web_api import H, _fixed_now, auth, cfg, client, db, make_client, make_config  # noqa: F401
 
@@ -221,27 +224,74 @@ async def test_post_onboarding_notifies_chat(db, cfg, monkeypatch):
 
 # ------------------------------------------------------------------ чат
 
-async def test_chat_onboarding_still_works(smoke_db):
-    bot, dp, _ = build(smoke_db)
-    await onboard(dp, bot)           # /start без WEBAPP_URL → старый текстовый поток
-
-
-async def test_start_with_webapp_url_offers_app_and_chat_button(smoke_db, monkeypatch):
-    monkeypatch.setattr(config_mod, "_config", config_mod.Config(
-        _env_file=None, allow_public_bot=True, webapp_url="https://example.com/app/"))
+@pytest.fixture
+def start_bot(smoke_db, monkeypatch):
     bot, dp, session = build(smoke_db)
-    seen = []
-    orig = session.make_request
+    sent = []
+    make_request = session.make_request
 
     async def spy(bot_, method, timeout=None):
-        seen.append(method)
-        return await orig(bot_, method, timeout)
+        if isinstance(method, (SendPhoto, SendMessage)):
+            sent.append(method)
+        return await make_request(bot_, method, timeout)
 
-    session.make_request = spy
+    monkeypatch.setattr(session, "make_request", spy)
+    return bot, dp, sent
+
+
+@pytest.mark.parametrize("settings", [
+    {"webapp_url": "https://example.com/app/", "webhook_base_url": "https://other.example"},
+    {"webhook_base_url": "https://example.com/"},
+    {"web_enabled": True},
+])
+async def test_start_sends_one_welcome_photo_and_mini_app_button(start_bot, smoke_db, monkeypatch, settings):
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://example.com")
+    monkeypatch.setattr(config_mod, "_config", config_mod.Config(
+        _env_file=None, allow_public_bot=True, **settings))
+    bot, dp, sent = start_bot
+
     await send(dp, bot, "/start")
-    sends = [m for m in seen if type(m).__name__ == "SendMessage"]
-    assert sends, "приветствие не отправлено"
-    kb = sends[0].reply_markup.inline_keyboard
-    assert kb[0][0].web_app.url == "https://example.com/app/" and kb[0][0].text == "Открыть дневник"
-    assert kb[1][0].callback_data == "onb:chat"
-    assert repo.get_user_by_tg(smoke_db, 1) is None          # профиль не создан, вопросов в чате нет
+    welcome, = sent
+    assert isinstance(welcome, SendPhoto) and Path(welcome.photo.path).is_file()
+    assert "Kcalm" in welcome.caption and "Профиль можно заполнить" in welcome.caption
+    [button], = welcome.reply_markup.inline_keyboard
+    assert button.web_app.url == "https://example.com/app/" and button.text == "Открыть дневник"
+    assert repo.get_user_by_tg(smoke_db, 1) is None
+    assert await dp.fsm.get_context(bot=bot, chat_id=1, user_id=1).get_state() is None
+
+
+async def test_start_without_app_address_does_not_begin_chat_questions(start_bot, smoke_db):
+    bot, dp, sent = start_bot
+    await send(dp, bot, "/start")
+    welcome, = sent
+    assert isinstance(welcome, SendPhoto)
+    assert welcome.reply_markup is None and "Приложение пока не подключено" in welcome.caption
+    assert repo.get_user_by_tg(smoke_db, 1) is None
+    assert await dp.fsm.get_context(bot=bot, chat_id=1, user_id=1).get_state() is None
+
+
+async def test_start_keeps_app_button_when_photo_is_rejected(start_bot, monkeypatch):
+    config_mod.get_config().webapp_url = "https://example.com/app/"
+    bot, dp, sent = start_bot
+    original_request = bot.session.make_request
+
+    async def reject_photo(bot_, method, timeout=None):
+        if isinstance(method, SendPhoto):
+            raise TelegramBadRequest(method, "Bad Request: IMAGE_PROCESS_FAILED")
+        return await original_request(bot_, method, timeout)
+
+    monkeypatch.setattr(bot.session, "make_request", reject_photo)
+    await send(dp, bot, "/start")
+    welcome, = sent
+    assert isinstance(welcome, SendMessage) and "Kcalm" in welcome.text
+    assert welcome.reply_markup.inline_keyboard[0][0].web_app.url == "https://example.com/app/"
+
+
+async def test_previous_chat_button_points_to_mini_app(start_bot):
+    config_mod.get_config().webapp_url = "https://example.com/app/"
+    bot, dp, sent = start_bot
+    await _press(dp, bot, "onb:chat")
+    notice, = sent
+    assert isinstance(notice, SendMessage) and "Открой приложение" in notice.text
+    assert notice.reply_markup.inline_keyboard[0][0].web_app.url == "https://example.com/app/"
+    assert await dp.fsm.get_context(bot=bot, chat_id=1, user_id=1).get_state() is None
