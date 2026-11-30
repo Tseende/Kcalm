@@ -213,22 +213,15 @@ export function lineChart({ points, height = 190, color = 'var(--c-accent)', uni
   svg.append(frame(height, ticks, lo, hi, pad, 1, yOf, xLabels(points.map((p) => p.label), x, height - 5, axisCount(n))));
 
   const items = [];
-  const runs = [];
-  let run = null;
   points.forEach((p, i) => {
-    if (p.y == null) { run = null; return; }
-    if (!run) { run = []; runs.push(run); }
-    const item = { x: x(i), y: yOf(p.y), lines: [p.label, t('chart.weighin', { v: fmt(p.y, 2), unit })] };
-    run.push(item);
-    items.push(item);
+    if (p.y == null) return;
+    items.push({ x: x(i), y: yOf(p.y), lines: [p.label, t('chart.weighin', { v: fmt(p.y, 2), unit })] });
   });
-  for (const run of runs) {
-    if (run.length > 1) svg.append(s('path', {
-      d: weighInPath(run), class: 'ch-trend' + (animate ? ' ch-draw' : ''), pathLength: animate ? 1 : null,
-    }));
-    const radius = run.length > 1 && n > 45 ? 1.5 : 3;
-    for (const item of run) svg.append(s('circle', { cx: item.x, cy: item.y, r: radius, class: 'ch-dot' }));
-  }
+  if (items.length > 1) svg.append(s('path', {
+    d: weighInPath(items), class: 'ch-trend' + (animate ? ' ch-draw' : ''), pathLength: animate ? 1 : null,
+  }));
+  const radius = items.length > 45 ? 1.5 : 3;
+  for (const item of items) svg.append(s('circle', { cx: item.x, cy: item.y, r: radius, class: 'ch-dot' }));
   return interactive(svg, items, { t: pad.t, b: pad.t + ih }, { markPoint: true });
 }
 
