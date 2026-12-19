@@ -87,7 +87,6 @@ async def test_zero_kcal_drinks_are_not_flagged(db, monkeypatch):
     async def boom(*a, **k):
         raise LLMError("нет сети")
     monkeypatch.setattr(foodsvc.llm, "chat_json", boom)
-    uid = repo.create_user(db, 1)
     # «вода» может найтись в базе; проверяем заглушку напрямую
     ref = foodsvc._empty_ref(IngredientEstimate(
         name="water", name_ru="вода", grams_min=200, grams_max=300))
@@ -155,6 +154,48 @@ def test_adaptive_target_never_drops_below_floor(db):
     assert row["kcal_target"] >= 1500 * 1.3, (row["kcal_target"], text)
     assert row["reason"].endswith("_floor")
     assert "безопасного минимума" in text
+
+
+def test_weekly_report_preserves_manual_target(db):
+    from app.routers.commands import weekly_report
+
+    uid = _adaptive_user(db)
+    today = date(2026, 10, 25)
+    _fill_flat_weight_and_light_meals(db, uid, today, 2200)
+    repo.insert_target(db, uid, "2026-10-24", 2500, 120, 80, 325, 2800, "manual")
+    before = repo.current_target(db, uid)
+    text = weekly_report(db, uid, today=today)
+    assert "цель 1786" in text  # (5 × 1500 + 2 × 2500) / 7
+    assert repo.current_target(db, uid)["id"] == before["id"]
+
+
+def test_adaptation_checks_coverage_against_historical_targets(db):
+    from app.routers.commands import weekly_report
+
+    uid = _adaptive_user(db)
+    today = date(2026, 10, 25)
+    _fill_flat_weight_and_light_meals(db, uid, today, 2000)
+    # Новый ориентир сделал бы все предыдущие дни «неполными».
+    repo.insert_target(db, uid, "2026-10-24", 2600, 120, 80, 350, 2800, "profile")
+    weekly_report(db, uid, today=today)
+    result = repo.current_target(db, uid)
+    assert result["kcal_target"] == 2450 and result["reason"].startswith("adaptive_tdee")
+    weekly_report(db, uid, today=today)
+    assert repo.current_target(db, uid)["id"] == result["id"]
+
+
+def test_adaptive_records_review_even_when_calories_unchanged(db):
+    from app.routers.commands import weekly_report
+
+    uid = _adaptive_user(db)
+    today = date(2026, 10, 25)
+    _fill_flat_weight_and_light_meals(db, uid, today, 2800)
+    repo.insert_target(db, uid, "2026-10-10", 2250, 120, 80, 262.5, 2700, "profile")
+    weekly_report(db, uid, today=today)
+    result = repo.current_target(db, uid)
+    assert (result["kcal_target"], result["tdee_est"]) == (2250, 2800)
+    weekly_report(db, uid, today=today)
+    assert repo.current_target(db, uid)["id"] == result["id"]
 
 
 def test_onboarding_underweight_gets_no_deficit(db):

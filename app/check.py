@@ -151,9 +151,9 @@ def t_sanitary():
 
 # 4. TDEE: синтетические ряды с известным ответом
 def t_tdee():
-    from app.domain.targets import (adaptive_tdee, compute_target, ols_slope,
+    from app.domain.targets import (ADAPTIVE_WINDOW_DAYS, adaptive_tdee, compute_target, ols_slope,
                                     pa_from_pal, round10_kcal, tee_iom)
-    # пример из формул §1: муж 35, 178 см, 92.4 кг, PAL 1.75 → 3320
+    # пример из формул §1: муж 35, 178 см, 92.4 кг, PAL 1.75 → 3330
     assert tee_iom("male", 35, 92.4, 1.78, 1.27) == 3330  # 3327.2 → 3330
     assert pa_from_pal(1.25, "male") == 1.00
     assert pa_from_pal(1.5, "female") == 1.14
@@ -175,18 +175,18 @@ def t_tdee():
     assert floor_t.kcal_target >= 1500 and floor_t.floor_applied
 
     # адаптивный TDEE из §3: avg_intake 2100, наклон −0.06 кг/день → TDEE 2562
-    days = [float(i) for i in range(14)]
+    days = list(range(ADAPTIVE_WINDOW_DAYS))
     weights = [100 - 0.06 * d for d in days]
     intake = {d: 2100 for d in days}
     res = adaptive_tdee(list(zip(days, weights)), intake, 2100, rate_kg_week=-0.5,
                         goal_weight_kg=85)
-    assert res.tdee_est is not None and abs(res.tdee_est - 2560) <= 130, res.tdee_est
+    assert (res.tdee_est, res.new_target) == (2562, 2012), res
     # данных мало — цель не трогаем
     res2 = adaptive_tdee(list(zip(days[:4], weights[:4])), {}, 2100)
     assert res2.new_target is None
     # кап ±150
     res3 = adaptive_tdee(list(zip(days, weights)), intake, 1500, rate_kg_week=-0.5)
-    assert abs(res3.new_target - 1500) <= 150
+    assert res3.new_target == 1650, res3
 
     # OLS с пропусками не падает
     assert ols_slope([0, 2, 5, 9], [100, 99, 98, 97]) is not None

@@ -13,7 +13,7 @@ const UNDERAGE = t('onb.underage');
 const nowYear = new Date().getFullYear();
 
 const bmiOf = (a) => (a.weight_kg && a.height_cm ? a.weight_kg / (a.height_cm / 100) ** 2 : null);
-const floorOf = (a) => Math.round(MIN_BMI * (a.height_cm / 100) ** 2 * 10) / 10;
+const floorOf = (a) => Math.max(30, Math.ceil(MIN_BMI * a.height_cm ** 2 / 1000) / 10);
 const r1 = (v) => Math.round(v * 10) / 10;
 const pad2 = (n) => String(n).padStart(2, '0');
 

@@ -11,9 +11,12 @@ from aiogram.methods import SendMessage, SendPhoto
 from app import config as config_mod
 from app.services import onboarding as svc
 from app.storage import repo
+from tests import test_routers_smoke
 from tests.test_routers_smoke import _press, build, send
-from tests.test_routers_smoke import db as smoke_db  # noqa: F401
-from tests.test_web_api import H, _fixed_now, auth, cfg, client, db, make_client, make_config  # noqa: F401
+from tests.test_web_api import H, auth, make_client as make_client
+from tests.test_web_api import _fixed_now as _fixed_now, cfg as cfg, client as client, db as db
+
+smoke_db = test_routers_smoke.db
 
 FEMALE = {"sex": "female", "birth_year": 1991, "height_cm": 168, "weight_kg": 82.4,
           "goal_weight_kg": 72, "rate_kg_week": 0.5, "activity": 2, "eating_cutoff": "21:00",
@@ -54,7 +57,7 @@ async def test_complete_low_bmi_means_no_deficit(db):
 
 async def test_complete_goal_below_bmi_185_is_clamped(db):
     res = svc.complete(db, 80, {**FEMALE, "weight_kg": 56, "goal_weight_kg": 40, "rate_kg_week": 0.7})
-    assert repo.get_user_by_tg(db, 80)["goal_weight_kg"] == 52.2        # ИМТ 18,5 при росте 168
+    assert repo.get_user_by_tg(db, 80)["goal_weight_kg"] == 52.3        # 52.2 / 1.68² < 18.5
     assert any("ИМТ 18.5" in n for n in res["notes"])
 
 
@@ -62,6 +65,17 @@ async def test_complete_maintain_weight(db):
     res = svc.complete(db, 81, {**FEMALE, "rate_kg_week": 0, "goal_weight_kg": 82.4})
     user = repo.get_user_by_tg(db, 81)
     assert user["target_rate_kg_week"] == 0 and user["goal_weight_kg"] == 82.4 and res["goal_date"] is None
+
+
+async def test_goal_date_uses_effective_deficit(db):
+    from datetime import timedelta
+
+    today = svc.local_today(FEMALE["tz"])
+    result = svc.complete(db, 81, {**FEMALE, "weight_kg": 85, "goal_weight_kg": 82})
+    # За 3 кг до цели дефицит вдвое меньше полного, 0.25 кг/нед.
+    assert result["goal_date"] == (today + timedelta(weeks=12)).isoformat()
+    result = svc.complete(db, 82, {**FEMALE, "weight_kg": 85, "goal_weight_kg": 84.5})
+    assert result["goal_date"] is None
 
 
 async def test_complete_care_mode(db):
@@ -147,6 +161,10 @@ async def test_skip_then_complete_keeps_diary(client, db, existing):
     user = repo.get_user_by_tg(db, 1002)
     assert user["id"] == uid and user["onboarded"] and not user["onboarding_skipped"]
     assert repo.weight_series(db, uid, today, today)[0]["weight_kg"] == 81.2
+    assert user["start_weight_kg"] == 81.2
+    target = repo.current_target(db, uid)
+    assert target["kcal_target"] == svc.compute_target(
+        "female", svc.local_today(FEMALE["tz"]).year - 1991, 81.2, 168, 1.5, -0.5, 72).kcal_target
     assert user["tz"] == FEMALE["tz"]
     day = await (await client.get("/api/day", headers=headers)).json()
     assert day["water_ml"] == 300 and day["totals"]["kcal"] == 80

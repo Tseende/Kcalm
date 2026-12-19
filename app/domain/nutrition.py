@@ -22,7 +22,7 @@ class IngredientEstimate(BaseModel):
     preparation: str = "unknown"
     brand: str | None = None
     portion_component: bool = False  # граммы распределены из общей массы блюда
-    explicit_grams: float | None = None  # масса, названная пользователем — главнее оценки
+    explicit_grams: float | None = Field(None, gt=0)  # масса, названная пользователем
     confidence: Confidence = "medium"
 
     @model_validator(mode="after")
@@ -124,11 +124,15 @@ def round10(x: float) -> int:
     return int(round(x / 10.0)) * 10
 
 
+def is_exact_source(source: str, confidence: float) -> bool:
+    return source in ("manual", "barcode", "user", "label") or confidence >= 0.99
+
+
 def calculate_item(item: IngredientEstimate, ref: FoodRef) -> CalculatedItem:
-    grams = item.explicit_grams if item.explicit_grams else item.grams_mid
-    grams = max(0.0, min(grams, 3000.0))
-    scale_lo = item.grams_min / 100.0
-    scale_hi = item.grams_max / 100.0
+    # Калории и сохранённая масса должны относиться к одной и той же порции.
+    grams = max(0.1, round(min(item.explicit_grams or item.grams_mid, 3000.0), 1))
+    low = min(grams, round(item.grams_min, 1))
+    high = max(grams, round(min(item.grams_max, 3000.0), 1))
     scale = grams / 100.0
     flags: list[str] = []
     if ref.unresolved:
@@ -142,19 +146,18 @@ def calculate_item(item: IngredientEstimate, ref: FoodRef) -> CalculatedItem:
     if macro_kcal_100 > 0 and abs(ref.kcal_100g - macro_kcal_100) / max(ref.kcal_100g, macro_kcal_100, 1) > 0.25:
         flags.append("источник противоречив: ккал не сходятся с БЖУ")
 
-    kcal = round5(kcal_mid)
+    round_kcal = round if is_exact_source(ref.source, ref.confidence) else round5
+    kcal = round_kcal(kcal_mid)
     return CalculatedItem(
         name_ru=item.name_ru or ref.name_ru,
         name_en=item.name or ref.name_en,
-        grams=round(grams),
-        grams_min=round(item.grams_min),
-        grams_max=round(item.grams_max),
+        grams=grams, grams_min=low, grams_max=high,
         kcal=kcal,
         protein_g=round(ref.protein_100g * scale, 1),
         fat_g=round(ref.fat_100g * scale, 1),
         carbs_g=round(ref.carbs_100g * scale, 1),
-        kcal_low=round5(ref.kcal_100g * scale_lo),
-        kcal_high=round5(ref.kcal_100g * scale_hi),
+        kcal_low=round_kcal(ref.kcal_100g * (low / 100)),
+        kcal_high=round_kcal(ref.kcal_100g * (high / 100)),
         food_ref_id=ref.food_id,
         source="unresolved" if ref.unresolved else ref.source,
         confidence=ref.confidence,

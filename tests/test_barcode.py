@@ -126,9 +126,9 @@ async def test_bot_flow_barcode_then_grams(db, monkeypatch):
 
     await send(dp, bot, NUTELLA)                      # спрашивает граммы
     assert repo.latest_pending_input(db, uid, "barcode")
-    await send(dp, bot, "40")                         # 40 г → 539*0.4 ≈ 215 ккал
+    await send(dp, bot, "40")                         # 40 г → 539*0.4 ≈ 216 ккал
     meal = db.execute("SELECT * FROM meals WHERE user_id=?", (uid,)).fetchone()
-    assert meal and 200 <= meal["kcal_total"] <= 230, meal["kcal_total"]
+    assert meal and meal["kcal_total"] == meal["kcal_low"] == meal["kcal_high"] == 216
     assert repo.latest_pending_input(db, uid, "barcode") is None
     # продукт запомнился в личных частых
     assert db.execute("SELECT COUNT(*) c FROM user_foods WHERE user_id=?", (uid,)).fetchone()["c"] == 1

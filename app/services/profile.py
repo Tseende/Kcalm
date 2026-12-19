@@ -7,10 +7,13 @@ from datetime import date
 from pathlib import Path
 
 from app.config import get_config
+from app.domain.safety import freeze_target_decrease
 from app.domain.targets import (
-    MAX_RATE, bmi, compute_target, kcal_floor_check, min_goal_weight, pal_from_pa,
+    MAX_RATE, MAX_TARGET_STEP, MIN_AGE, MIN_BMI, bmi, compute_target,
+    kcal_floor_check, min_goal_weight, pal_from_pa, target_macros,
 )
 from app.db import write_transaction
+from app.services import safety
 from app.storage import repo
 
 # уровень активности → (PA для профиля, PAL для расчёта); как в онбординге
@@ -40,7 +43,10 @@ def activity_level(pa: float | None) -> int:
 
 def age_of(user, today: date) -> int:
     bd = user["birth_date"]
-    return today.year - int(str(bd)[:4]) if bd else DEFAULT_AGE
+    if not bd:
+        return DEFAULT_AGE
+    born = date.fromisoformat(str(bd)[:10] if len(str(bd)) >= 10 else f"{bd}-01-01")
+    return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
 
 
 def profile_json(db: sqlite3.Connection, user, today: date) -> dict:
@@ -55,7 +61,7 @@ def profile_json(db: sqlite3.Connection, user, today: date) -> dict:
     }
 
 
-def recompute_target(db: sqlite3.Connection, user, today: date, reason: str) -> dict:
+def recompute_target(db: sqlite3.Connection, user, today: date, reason: str, *, commit: bool = True) -> dict:
     """Новая норма по текущему профилю и последнему весу. Возвращает {old, new, notes}."""
     weight = repo.latest_weight_kg(db, user["id"])
     height = user["height_cm"]
@@ -63,61 +69,73 @@ def recompute_target(db: sqlite3.Connection, user, today: date, reason: str) -> 
     if current_bmi is None:
         raise ProfileError("Нужны рост и вес: сначала запишите вес.")
     age = age_of(user, today)
-    rate = -float(user["target_rate_kg_week"] or 0)
+    rate = float(user["target_rate_kg_week"] or 0)
     notes: list[str] = []
-    if rate > 0 and (age < 18 or current_bmi < 18.5):
+    if rate < 0 and (age < MIN_AGE or current_bmi < MIN_BMI):
         notes.append("Дефицит не включён: возраст или ИМТ ниже безопасного порога, считаю поддержание.")
+    previous = repo.recent_adaptive_target(db, user["id"], today)
     t = compute_target(sex=user["sex"], age=age, weight_kg=weight, height_cm=height,
-                       pal=pal_from_pa(user["activity_pa"]), rate_kg_week=-rate,
-                       goal_weight_kg=user["goal_weight_kg"])
+                       pal=pal_from_pa(user["activity_pa"]), rate_kg_week=rate,
+                       goal_weight_kg=user["goal_weight_kg"],
+                       tdee_est=previous["tdee_est"] if previous else None)
     if t.floor_applied:
         notes.append("Расчёт был ниже безопасного минимума, поднял до порога.")
     old = repo.current_target(db, user["id"])
-    repo.insert_target(db, user["id"], today.isoformat(), int(t.kcal_target),
-                       t.protein_g, t.fat_g, t.carbs_g, t.tdee_est, reason)
-    return {"old": int(old["kcal_target"]) if old else None, "new": int(t.kcal_target), "notes": notes}
+    old_kcal = old["kcal_target"] if old else None
+    kcal = t.kcal_target
+    if old_kcal and kcal < old_kcal:
+        care = bool(user["care_mode"])
+        if care or freeze_target_decrease(safety.assess(db, user, today), care):
+            kcal = old_kcal
+            notes.append("Сейчас не снижаю норму по калориям.")
+        elif previous and old_kcal - kcal > MAX_TARGET_STEP:
+            kcal = old_kcal - MAX_TARGET_STEP
+            notes.append(f"Снижаю норму постепенно, на {MAX_TARGET_STEP} ккал за пересмотр.")
+    protein, fat, carbs = target_macros(kcal, weight, user["goal_weight_kg"])
+    repo.insert_target(db, user["id"], today.isoformat(), kcal, protein, fat, carbs,
+                       t.tdee_est, reason, commit=commit)
+    return {"old": old_kcal, "new": kcal, "notes": notes}
 
 
 def update_profile(db: sqlite3.Connection, user, data: dict, today: date) -> dict:
     """data уже проверен по границам; здесь бизнес-правила. Пересчитывает норму, если изменилось влияющее поле."""
     fields: dict = {}
-    recalc = bool(data.get("recalc"))               # «пересчитать норму по профилю» без других правок
     if data.get("sex") is not None:
         fields["sex"] = data["sex"]
-        recalc = True
-    if data.get("birth_year") is not None:
+    if data.get("birth_year") is not None and str(data["birth_year"]) != str(user["birth_date"])[:4]:
         fields["birth_date"] = f"{int(data['birth_year'])}-01-01"
-        recalc = True
     if data.get("height_cm") is not None:
         fields["height_cm"] = float(data["height_cm"])
-        recalc = True
     if data.get("activity") is not None:
         fields["activity_pa"] = ACTIVITY[int(data["activity"])][0]
-        recalc = True
     if data.get("rate_kg_week") is not None:
         fields["target_rate_kg_week"] = -min(MAX_RATE, max(0.0, float(data["rate_kg_week"])))
-        recalc = True
-    height = fields.get("height_cm", user["height_cm"])
     if data.get("goal_weight_kg") is not None:
-        goal = round(float(data["goal_weight_kg"]), 1)
-        if height and goal < min_goal_weight(height):
+        fields["goal_weight_kg"] = round(float(data["goal_weight_kg"]), 1)
+    fields = {k: v for k, v in fields.items() if user[k] != v}
+    recalc = bool(fields or data.get("recalc"))
+    height = fields.get("height_cm", user["height_cm"])
+    goal = fields.get("goal_weight_kg", user["goal_weight_kg"])
+    if height and goal and ("goal_weight_kg" in fields or "height_cm" in fields):
+        if goal < min_goal_weight(height):
             raise ProfileError(f"Ниже {min_goal_weight(height):g} кг цель не ставим (ИМТ 18,5).")
-        fields["goal_weight_kg"] = goal
-        recalc = True
     for key in ("tz", "eating_cutoff"):
-        if data.get(key) is not None:
+        if data.get(key) is not None and data[key] != user[key]:
             fields[key] = data[key]
     if not fields and not recalc:
         return {"changed": False, "target": None}
-    if fields:
-        repo.update_user(db, user["id"], **fields)
-    if "eating_cutoff" in fields:
-        from app.timeutils import minutes_before
-        repo.set_reminder(db, user["id"], "kitchen_close", minutes_before(fields["eating_cutoff"], 15))
-    result = None
-    if recalc:
-        fresh = repo.get_user_by_tg(db, user["tg_id"])
-        result = recompute_target(db, fresh, today, "profile")
+    with write_transaction(db):
+        if fields:
+            repo.update_user(db, user["id"], commit=False, **fields)
+        if "eating_cutoff" in fields:
+            from app.timeutils import minutes_before
+            reminder = repo.due_reminders(db, user["id"], "kitchen_close")
+            repo.set_reminder(db, user["id"], "kitchen_close", minutes_before(fields["eating_cutoff"], 15),
+                              enabled=not reminder or bool(reminder["enabled"]), commit=False)
+        result = None
+        if recalc:
+            fresh = repo.get_user_by_tg(db, user["tg_id"])
+            result = recompute_target(db, fresh, today, "profile", commit=False)
     return {"changed": True, "target": result}
 
 

@@ -30,6 +30,15 @@ function kcalClass(d, target) {
   return r > 1.2 ? 'over' : r < 0.8 ? 'low' : 'ok';
 }
 
+function kcalChart(days, target, label, animate) {
+  const colors = { ok: 'good', low: 'low', over: 'over' };
+  return barChart({
+    bars: days.map((d) => ({ label: label(d), v: d.kcal, target: d.target_kcal })),
+    target, animate, color: 'var(--c-accent)', unit: t('unit.kcal'),
+    status: (_, i) => colors[kcalClass(days[i], target)],
+  });
+}
+
 function heatmap(days, target, range, animate) {
   const wrap = h('div', { class: 'hm-wrap' });
   const week = range === 'week';
@@ -105,7 +114,7 @@ export default async function render(root, ctx) {
     ps = ps || {};
     const lbl = (d) => shortDate(d.date);
     const n = days.length;
-    const target = [...days].reverse().find((d) => d.target_kcal)?.target_kcal || null;
+    const target = goals.kcal || [...days].reverse().find((d) => d.target_kcal)?.target_kcal || null;
     const perWord = { week: t('stats.per_week'), month: t('stats.per_month'), '90d': t('stats.per_90') }[range];
     const kids = [];
 
@@ -230,15 +239,16 @@ export default async function render(root, ctx) {
     const legendEl = h('div', { class: 'legend', style: { minHeight: '18px' } });
     const chartBox = h('div', { class: 'dyn-box' });
     const loggedKcal = days.filter((d) => d.kcal != null);
-    const over = target ? loggedKcal.filter((d) => d.kcal > target * 1.2).length : 0;
-    const under = target ? loggedKcal.filter((d) => d.kcal < target * 0.8).length : 0;
+    const over = loggedKcal.filter((d) => kcalClass(d, target) === 'over').length;
+    const under = loggedKcal.filter((d) => kcalClass(d, target) === 'low').length;
     const wgoal = goals.water_ml || null;
+    const waterTarget = (d) => goals.water_by_day?.[d.date] || wgoal;
     const sgoal = goals.steps || 8000;
     const cnt = (arr, f) => arr.filter(f).length;
     function dyn(m, anim) {
       let chart; let note = ''; let cap = null; let leg = null;
       if (m === 'kcal') {
-        chart = barChart({ bars: days.map((d) => ({ label: lbl(d), v: d.kcal })), target, animate: anim, color: 'var(--c-accent)', unit: t('unit.kcal'), status: target ? (v) => (v > target * 1.2 ? 'over' : v < target * 0.8 ? 'low' : 'good') : null });
+        chart = kcalChart(days, target, lbl, anim);
         note = target ? t('stats.norm', { v: fmtKcal(target) }) : '';
         cap = loggedKcal.length && target ? t('stats.cap_kcal', { a: s.days_on_target, b: loggedKcal.length }) + (over ? t('stats.cap_over', { n: over }) : '') + (under ? t('stats.cap_under', { n: under }) : '') : null;
         leg = target ? [['good', t('stats.lg_ok')], ['low', t('stats.lg_low')], ['over', t('stats.lg_over')]] : null;
@@ -248,10 +258,10 @@ export default async function render(root, ctx) {
         cap = s.avg_protein != null ? t('stats.cap_protein', { v: fmtN(s.avg_protein) }) + (goals.protein_g ? t('stats.cap_protein_goal', { v: goals.protein_g }) : '') : null;
         leg = [['p', t('macro.protein')], ['f', t('macro.fat')], ['c', t('macro.carbs')]];
       } else if (m === 'water') {
-        chart = barChart({ bars: days.map((d) => ({ label: lbl(d), v: d.water_ml })), target: wgoal, animate: anim, color: 'var(--c-water)', unit: t('unit.ml') });
+        chart = barChart({ bars: days.map((d) => ({ label: lbl(d), v: d.water_ml, target: waterTarget(d) })), target: wgoal, animate: anim, color: 'var(--c-water)', unit: t('unit.ml') });
         note = wgoal ? t('stats.goal', { v: fmtKcal(wgoal) }) : '';
         const wd = days.filter((d) => d.water_ml);
-        cap = wd.length && wgoal ? t('stats.cap_goal', { a: cnt(wd, (d) => d.water_ml >= wgoal * 0.9), b: wd.length }) : null;
+        cap = wd.length && wgoal ? t('stats.cap_goal', { a: cnt(wd, (d) => d.water_ml >= waterTarget(d) * 0.9), b: wd.length }) : null;
       } else if (m === 'sleep') {
         chart = barChart({ bars: days.map((d) => ({ label: lbl(d), v: d.sleep_min == null ? null : d.sleep_min / 60 })), decimals: 1, target: 7, animate: anim, color: 'var(--c-sleep)', unitFmt: (v) => fmtDur(v * 60) });
         note = t('stats.norm_7h');

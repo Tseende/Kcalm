@@ -197,13 +197,13 @@ def week_chart(days: list[dict], care: bool) -> bytes:
         logged = [d["kcal"] for d in days if d["meals"] and not d.get("unresolved_items")]
         panels.append(("Калории, ккал", [d["kcal"] if d["meals"] and not d.get("unresolved_items")
                                           else 0 for d in days],
-                       days[-1]["kcal_target"], (0.85, 1.1),
+                       [d["kcal_target"] for d in days], (0.85, 1.1),
                        sum(logged) / len(logged) if logged else None))
     water = [d["water"] for d in days if d["water"]]
     steps = [d["steps"] for d in days if d["steps"] is not None]
-    panels += [("Вода, мл", [d["water"] for d in days], days[-1]["water_goal"], None,
+    panels += [("Вода, мл", [d["water"] for d in days], [d["water_goal"] for d in days], None,
                 sum(water) / len(water) if water else None),
-               ("Шаги", [d["steps"] or 0 for d in days], insights.STEPS_GOAL, None,
+               ("Шаги", [d["steps"] or 0 for d in days], [insights.STEPS_GOAL] * len(days), None,
                 sum(steps) / len(steps) if steps else None)]
     width, card_h, gap, head = 7.4, 2.45, 0.2, 0.7
     height = head + len(panels) * (card_h + gap) + 0.1
@@ -220,24 +220,29 @@ def week_chart(days: list[dict], care: bool) -> bytes:
         _card(bg, 0.2, y0, width - 0.4, card_h)
         axes.append(fig.add_axes([0.45 / width, (y0 + 0.4) / height,
                                   (width - 0.9) / width, (card_h - 1.05) / height]))
-    for ax, (title, values, goal, band, avg) in zip(axes, panels):
-        top = max(max(values), goal) * 1.3
+    edges = [i - 0.5 for i in range(len(days) + 1)]
+    for ax, (title, values, goals, band, avg) in zip(axes, panels):
+        low, high = min(goals), max(goals)
+        top = max(max(values), high) * 1.3
+        line = goals + [goals[-1]]
         if band:                                  # зелёный коридор вокруг цели
-            ax.axhspan(goal * band[0], goal * band[1], color=GOOD, alpha=0.10, lw=0)
-        ax.axhline(goal, color=MUTED, lw=1, ls=(0, (4, 3)), zorder=1)
-        colors = [_tone(v, goal, band) if v else TRACK for v in values]
+            ax.fill_between(edges, [v * band[0] for v in line], [v * band[1] for v in line],
+                            step="post", color=GOOD, alpha=0.10, lw=0)
+        ax.step(edges, line, where="post", color=MUTED, lw=1, ls=(0, (4, 3)), zorder=1)
+        colors = [_tone(v, g, band) if v else TRACK for v, g in zip(values, goals)]
         bars = ax.bar(range(len(values)), values, width=0.56, color=colors, zorder=2)
         bars[-1].set_edgecolor(INK)
         bars[-1].set_linewidth(1.4)
         for x, v in enumerate(values):
             if v:
                 ax.text(x, v + top * 0.02, _num(v), ha="center", va="bottom", fontsize=8,
-                        color=INK)
+                        color=INK, bbox={"fc": "white", "ec": "none", "pad": 0.5, "alpha": 0.9})
         ax.set_xticks(range(len(values)), labels)
         ax.set_ylim(0, top)
         ax.set_yticks([])
         ax.text(0, 1.12, title, transform=ax.transAxes, fontsize=11, fontweight="bold")
-        sub = f"цель {_num(goal)}" + (f"  ·  среднее {_num(avg)}" if avg is not None else "")
+        goal_text = _num(low) if low == high else f"{_num(low)}–{_num(high)}"
+        sub = f"цель {goal_text}" + (f"  ·  среднее {_num(avg)}" if avg is not None else "")
         ax.text(1, 1.12, sub, transform=ax.transAxes, fontsize=9, color=MUTED, ha="right")
         _clean(ax)
         ax.set_zorder(5)

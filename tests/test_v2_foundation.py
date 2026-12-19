@@ -67,6 +67,44 @@ def test_edit_grams_without_per100_falls_back_to_ratio(db):
     assert repo.get_meal_items(db, mid)[0]["kcal"] == 110
 
 
+def test_repeat_uses_per100_instead_of_multiplying_rounded_portion(db):
+    from app.domain import manual
+
+    uid = repo.create_user(db, 1)
+    mid = _meal(db, uid, manual.portion_calculation("Йогурт", 25, 82, 5, 3, 10))
+    repeated = repo.repeat_meal(db, uid, mid, "2026-10-29 10:00:00", "2026-10-29", "10:00", "lunch", factor=4)
+    item = repo.get_meal_items(db, repeated)[0]
+    assert (item["grams"], item["kcal"], item["protein_g"]) == (100, 82, 5)
+    meal = repo.get_meal(db, uid, repeated)
+    assert meal["kcal_low"] == meal["kcal_high"] == meal["kcal_total"] == 82
+    assert repo.day_totals(db, uid, "2026-10-29")["kcal"] == 82
+
+
+def test_edit_barcode_and_delete_refresh_range_and_confidence(db):
+    from app.domain import manual
+
+    uid = repo.create_user(db, 1)
+    ref = FoodRef(name_ru="каша", name_en="cereal", kcal_100g=100, protein_100g=3,
+                  fat_100g=2, carbs_100g=18, source="seed", confidence=0.6)
+    mid = _meal(db, uid, calculate_meal([(IngredientEstimate(name="cereal", grams_min=80, grams_max=120), ref)]))
+    first = repo.get_meal_items(db, mid)[0]["id"]
+    second = repo.add_meal_item(db, mid, manual.make_item("Яблоко", 100, 52, 0, 0, 13))
+    meal = repo.get_meal(db, uid, mid)
+    assert (meal["kcal_low"], meal["kcal_total"], meal["kcal_high"]) == (132, 152, 172)
+    repo.apply_product_to_item(db, first, "Каша", 123, 4, 3, 20)
+    meal = repo.get_meal(db, uid, mid)
+    assert meal["kcal_low"] == meal["kcal_high"] == meal["kcal_total"] == 175
+    assert meal["confidence"] == 0.95
+    repo.edit_item_grams(db, first, 100)
+    assert repo.get_meal(db, uid, mid)["kcal_total"] == 175
+    repo.delete_item(db, first)
+    meal = repo.get_meal(db, uid, mid)
+    assert meal["kcal_low"] == meal["kcal_high"] == meal["kcal_total"] == 52
+    assert meal["confidence"] == 1
+    repo.delete_item(db, second)
+    assert repo.get_meal(db, uid, mid)["kcal_high"] == 0
+
+
 def test_meal_photos_album_in_order_without_duplicates(db):
     uid = repo.create_user(db, 1)
     mid = _meal(db, uid, photo_path="a.jpg", photo_paths=["a.jpg", "b.jpg"])

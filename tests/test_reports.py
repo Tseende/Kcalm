@@ -10,8 +10,6 @@ from app.services import assistant, charts, insights
 from tests.test_routers_smoke import _press, build, db, message, onboard, send  # noqa: F401
 
 
-
-
 def _facts(**kw):
     base = {"date": "2026-10-30", "kcal": 1900, "meals": 3, "protein": 80, "fat": 60, "carbs": 200,
             "kcal_target": 2100, "protein_target": 120, "water": 900, "water_goal": 2200,
@@ -58,6 +56,22 @@ def test_charts_render_png():
     assert charts.day_chart(_facts())[:4] == b"\x89PNG"
     days = [_facts(date=f"2026-10-{24 + i}") for i in range(7)]
     assert charts.week_chart(days, False)[:4] == b"\x89PNG"
+
+
+def test_week_chart_uses_each_days_goal(monkeypatch):
+    days = [_facts(date=f"2026-10-{24 + i}", kcal_target=1800 if i < 4 else 2400,
+                   water_goal=2100 if i < 3 else 2300) for i in range(7)]
+    goals = []
+    tone = charts._tone
+
+    def capture(value, goal, band):
+        goals.append(goal)
+        return tone(value, goal, band)
+
+    monkeypatch.setattr(charts, "_tone", capture)
+    charts.week_chart(days, False)
+    assert goals[:7] == [d["kcal_target"] for d in days]
+    assert goals[7:14] == [d["water_goal"] for d in days]
 
 
 def test_rich_middleware_converts_plain_messages_only():

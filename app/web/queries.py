@@ -15,7 +15,7 @@ from app.domain import analytics
 from app.domain import tracking as trk
 from app.domain.weekgoal import STEPS_GOAL
 from app.domain.weighin import pick_trend_rows
-from app.domain.targets import ewma_dated, value_at_or_before
+from app.domain.targets import ewma_dated, protein_goal, value_at_or_before
 from app.services import water as watersvc
 from app.storage import repo
 from app.web.serializers import DAY_ITEM_SQL, DAY_PHOTO_SQL, day_meals_json, target_values
@@ -111,18 +111,17 @@ def day_snapshot(db: sqlite3.Connection, user, day: date, activity_level: int | 
     """Load the whole diary screen in one database round trip."""
     uid, key = user["id"], day.isoformat()
     start = (day - timedelta(days=trk.HINT_WINDOW_DAYS - 1)).isoformat() if activity_level is not None else key
-    meals, items, photos, totals_rows, target_rows, water_rows, weight_rows, latest_rows, sleep_rows, activity_rows, workouts = read_batch(
+    meals, items, photos, totals_rows, target_rows, water_rows, weight_rows, sleep_rows, activity_rows, workouts = read_batch(
         db,
         (repo.DAY_MEALS_SQL, (uid, key)),
         (DAY_ITEM_SQL, (uid, key)),
         (DAY_PHOTO_SQL, (uid, key)),
         (repo.DAY_TOTALS_SQL, (uid, key)),
-        (repo.CURRENT_TARGET_SQL, (uid,)),
+        (repo.TARGET_ON_SQL, (uid, key)),
         (repo.DAY_WATER_SQL, (uid, key)),
         ("""SELECT local_date, weight_kg FROM body_measurements
             WHERE user_id=? AND local_date<=? AND weight_kg IS NOT NULL
             ORDER BY local_date DESC, id DESC LIMIT 1""", (uid, key)),
-        (repo.LATEST_WEIGHT_SQL, (uid,)),
         (repo.SLEEP_SERIES_SQL, (uid, key, key)),
         (repo.ACTIVITY_SERIES_SQL, (uid, start, key)),
         ("""SELECT COUNT(*) FROM activity_daily WHERE user_id=? AND local_date BETWEEN ? AND ?
@@ -130,7 +129,7 @@ def day_snapshot(db: sqlite3.Connection, user, day: date, activity_level: int | 
          (uid, start, key)),
     )
     target = next(iter(target_rows), None)
-    latest = latest_rows[0]["weight_kg"] if latest_rows else user["start_weight_kg"]
+    latest = weight_rows[0]["weight_kg"] if weight_rows else user["start_weight_kg"]
     targets = target_values(user, target, watersvc.water_goal_ml(latest))
     totals = _day_totals_values(totals_rows[0])
     weight = weight_rows[0] if weight_rows else None
@@ -175,7 +174,7 @@ def series(db: sqlite3.Connection, user: sqlite3.Row, start: date, n: int) -> li
         (repo.TREND_WEIGHT_SQL, (uid, "1900-01-01", t)),
         (repo.SLEEP_SERIES_SQL, (uid, f, t)),
         (repo.ACTIVITY_SERIES_SQL, (uid, f, t)),
-        ("SELECT valid_from, kcal_target FROM targets_history WHERE user_id=? ORDER BY valid_from, id", (uid,)),
+        (repo.TARGET_HISTORY_SQL, (uid,)),
     )
     meals: dict[str, dict] = {}
     incomplete_days = set()
@@ -202,17 +201,14 @@ def series(db: sqlite3.Connection, user: sqlite3.Row, start: date, n: int) -> li
         if r["steps"] is not None and r["local_date"] not in steps:
             steps[r["local_date"]] = r["steps"]
 
-    def target_on(day: str) -> int | None:
-        found = None
-        for row in targets:
-            if row["valid_from"] <= day:
-                found = row["kcal_target"]
-        return found if found is not None else (targets[0]["kcal_target"] if targets else None)
-
+    latest_weight = next((r["weight_kg"] for r in reversed(weight_rows) if r["local_date"] < f),
+                         user["start_weight_kg"])
     days = []
     for i in range(n):
         d = start + timedelta(days=i)
         key = d.isoformat()
+        target = repo.target_on(targets, key)
+        latest_weight = weights.get(key, latest_weight)
         eaten = meals.get(key) if key not in incomplete_days else None
         trend = value_at_or_before(smooth, d.toordinal())
         days.append({
@@ -222,7 +218,10 @@ def series(db: sqlite3.Connection, user: sqlite3.Row, start: date, n: int) -> li
             "fat": round(eaten["fat"], 1) if eaten else None,
             "carbs": round(eaten["carbs"], 1) if eaten else None,
             "late_kcal": int(eaten["late"]) if eaten else 0,
-            "target_kcal": target_on(key),
+            "target_kcal": target["kcal_target"] if target else None,
+            "target_protein": protein_goal(target["protein_g"], target["reason"]) if target else None,
+            "target_water": watersvc.water_goal_ml(latest_weight),
+            "tdee_est": target["tdee_est"] if target else None,
             "water_ml": water.get(key),
             "weight": weights.get(key),
             "weight_trend": trend,
@@ -297,19 +296,24 @@ def stats(db: sqlite3.Connection, user: sqlite3.Row, range_name: str, today: dat
     days, prev = comparison_series(db, user, today, n)
     uid = user["id"]
     dates = (uid, (today - timedelta(days=n - 1)).isoformat(), today.isoformat())
-    targets, weights, meal_types, items = read_batch(
+    meal_types, items = read_batch(
         db,
-        (repo.CURRENT_TARGET_SQL, (uid,)),
-        (repo.LATEST_WEIGHT_SQL, (uid,)),
         (KCALS_BY_MEAL_TYPE_SQL, dates),
         (KCALS_BY_ITEM_SQL, dates),
     )
-    tgt = targets[0] if targets else None
-    weight = weights[0]["weight_kg"] if weights else user["start_weight_kg"]
-    return {"range": range_name, "days": days, "summary": summarize(days), "prev_summary": summarize(prev),
-            "sources": kcal_sources(meal_types, items),
-            "goals": {"protein_g": int(tgt["protein_g"]) if tgt and tgt["protein_g"] else None,
-                      "water_ml": watersvc.water_goal_ml(weight), "steps": STEPS_GOAL, "sleep_min": 420}}
+    # Сравниваем средние с целями за те же дни, что вошли в каждое среднее.
+    logged = [d for d in days if d["kcal"] is not None] or days[-1:]
+    drinks = [d for d in days if d["water_ml"] is not None] or days[-1:]
+    goals = {"kcal": _avg([d["target_kcal"] for d in logged], None),
+             "protein_g": _avg([d["target_protein"] for d in logged], None),
+             "water_ml": _avg([d["target_water"] for d in drinks], None),
+             "water_by_day": {d["date"]: d["target_water"] for d in days},
+             "steps": STEPS_GOAL, "sleep_min": 420}
+    # Поля для анализа периода не входят в контракт дневного ряда /api/stats.
+    internal = {"target_protein", "target_water", "tdee_est"}
+    public_days = [{k: v for k, v in d.items() if k not in internal} for d in days]
+    return {"range": range_name, "days": public_days, "summary": summarize(days), "prev_summary": summarize(prev),
+            "sources": kcal_sources(meal_types, items), "goals": goals}
 
 
 # ------------------------------------------------------------------ CSV

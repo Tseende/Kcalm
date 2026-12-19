@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from app.db import write_transaction
 from app.chat_context import pending_thread
-from app.domain.nutrition import MealCalculation
+from app.domain.nutrition import MealCalculation, is_exact_source
 
 
 def utcnow_iso(**offset: int) -> str:
@@ -29,14 +29,39 @@ def create_user(conn: sqlite3.Connection, tg_id: int, **fields) -> int:
     return cur.lastrowid
 
 
-def update_user(conn: sqlite3.Connection, user_id: int, **fields) -> None:
+def update_user(conn: sqlite3.Connection, user_id: int, *, commit: bool = True, **fields) -> None:
     sets = ", ".join(f"{k} = ?" for k in fields)
     conn.execute(f"UPDATE users SET {sets} WHERE id = ?", (*fields.values(), user_id))
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 CURRENT_TARGET_SQL = """SELECT * FROM targets_history WHERE user_id = ?
    ORDER BY valid_from DESC, id DESC LIMIT 1"""
+
+# Для дат до первой настройки сохраняем правило графика — стартовая норма.
+TARGET_ON_SQL = """SELECT * FROM targets_history WHERE user_id = ?
+   ORDER BY CASE WHEN valid_from <= ? THEN valid_from END DESC NULLS LAST,
+            valid_from, id DESC LIMIT 1"""
+TARGET_HISTORY_SQL = """SELECT * FROM targets_history WHERE user_id=? ORDER BY valid_from, id"""
+
+
+def target_on(history, day: str):
+    """Та же норма, что в TARGET_ON_SQL, для ряда дней без отдельных запросов к БД."""
+    if not history:
+        return None
+    day = max(day, history[0]["valid_from"])
+    return next(row for row in reversed(history) if row["valid_from"] <= day)
+
+
+def recent_adaptive_target(conn: sqlite3.Connection, user_id: int, today: date):
+    """Срок оценки отсчитываем от самого пересмотра, а не от последней правки профиля."""
+    return conn.execute(
+        """SELECT valid_from, tdee_est FROM targets_history
+           WHERE user_id=? AND reason LIKE 'adaptive_tdee%' AND valid_from BETWEEN ? AND ?
+           AND tdee_est > 0 ORDER BY valid_from DESC, id DESC LIMIT 1""",
+        (user_id, (today - timedelta(days=59)).isoformat(), today.isoformat()),
+    ).fetchone()
 
 
 def current_target(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:
@@ -48,13 +73,14 @@ def current_target(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None
 
 def insert_target(conn: sqlite3.Connection, user_id: int, valid_from: str,
                   kcal_target: int, protein_g: float, fat_g: float, carbs_g: float,
-                  tdee_est: int | None, reason: str) -> None:
+                  tdee_est: int | None, reason: str, *, commit: bool = True) -> None:
     conn.execute(
         """INSERT INTO targets_history (user_id, valid_from, kcal_target, protein_g,
            fat_g, carbs_g, tdee_est, reason) VALUES (?,?,?,?,?,?,?,?)""",
         (user_id, valid_from, kcal_target, protein_g, fat_g, carbs_g, tdee_est, reason),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 # ------------------------------------------------------------------- foods
@@ -422,7 +448,8 @@ def meal_saved(conn: sqlite3.Connection, user_id: int, local_date: str) -> None:
 
 def _insert_item(conn: sqlite3.Connection, meal_id: int, it) -> int:
     snapshot = json.dumps({
-        "kcal": it.kcal, "protein": it.protein_g, "fat": it.fat_g,
+        "kcal": it.kcal, "kcal_low": it.kcal_low, "kcal_high": it.kcal_high,
+        "protein": it.protein_g, "fat": it.fat_g,
         "carbs": it.carbs_g, "basis": "kcal_100g",
         "kcal_100g": it.kcal_100g, "source": it.source,
         # оценка модели: нужна «Уточнить», чтобы неизменённая позиция не теряла диапазон и уверенность
@@ -575,16 +602,15 @@ def repeat_meal(conn: sqlite3.Connection, user_id: int, meal_id: int, eaten_utc:
         conn.execute(f"INSERT INTO meal_items (meal_id, {names}) SELECT ?, {names} "
                      "FROM meal_items WHERE meal_id=?", (new_id, meal_id))
         if abs(factor - 1.0) > 1e-9:
-            conn.execute(
-                """UPDATE meal_items SET grams = ROUND(CAST(grams * ? AS NUMERIC), 1), kcal = MAX(0, CAST(ROUND(kcal * ?) AS INTEGER)),
-                   protein_g = ROUND(CAST(protein_g * ? AS NUMERIC), 1), fat_g = ROUND(CAST(fat_g * ? AS NUMERIC), 1),
-                   carbs_g = ROUND(CAST(carbs_g * ? AS NUMERIC), 1) WHERE meal_id = ?""",
-                (factor, factor, factor, factor, factor, new_id))
+            for item in get_meal_items(conn, new_id):
+                grams = round(item["grams"] * factor, 1)
+                conn.execute(
+                    """UPDATE meal_items SET grams=?, kcal=?, protein_g=?, fat_g=?, carbs_g=?
+                       WHERE id=?""", (grams, *_scaled_values(item, grams), item["id"]))
             _resum_meal(conn, new_id)
-            conn.execute("UPDATE meals SET kcal_low = CAST(ROUND(kcal_low * ?) AS INTEGER), "
-                         "kcal_high = CAST(ROUND(kcal_high * ?) AS INTEGER) WHERE id = ?",
-                         (factor, factor, new_id))
-        sync_meal_water(conn, new_id)
+            _refresh_range(conn, new_id, src["kcal_total"])
+        else:
+            sync_meal_water(conn, new_id)
     meal_saved(conn, user_id, local_date)
     return new_id
 
@@ -924,6 +950,8 @@ def get_meal(conn: sqlite3.Connection, user_id: int, meal_id: int) -> sqlite3.Ro
 
 def _scaled_values(item: sqlite3.Row, new_grams: float) -> tuple[int, float, float, float]:
     """Значения позиции при новых граммах: от базы на 100 г (у старых строк — пропорционально)."""
+    if new_grams == item["grams"]:
+        return item["kcal"], item["protein_g"], item["fat_g"], item["carbs_g"]
     if item["kcal_100g"] is not None:
         scale = new_grams / 100.0
         kcal, protein, fat, carbs = (item["kcal_100g"], item["protein_100g"],
@@ -961,17 +989,14 @@ def edit_item_grams(conn: sqlite3.Connection, item_id: int, new_grams: float) ->
         )
 
 
-EXACT_SOURCES = ("manual", "barcode", "user", "label")
-
-
 def is_exact_item(item) -> bool:
     """Позиция без разброса оценки: введена руками, с упаковки или из базы с подтверждёнными граммами."""
-    return item["source"] in EXACT_SOURCES or (item["confidence"] or 0) >= 0.99
+    return is_exact_source(item["source"], item["confidence"] or 0)
 
 
 def is_locked_item(item) -> bool:
     """Позицию правил человек (ручные КБЖУ или продукт из базы): «Уточнить» через модель её не меняет."""
-    return bool(item["edited_by_user"]) and (item["source"] == "manual"
+    return bool(item["edited_by_user"]) and (item["source"] in ("manual", "barcode")
                                              or (item["confidence"] or 0) >= 0.99)
 
 
@@ -979,18 +1004,26 @@ def _refresh_range(conn: sqlite3.Connection, meal_id: int, old_total: float) -> 
     """Вилка и уверенность приёма после ручной правки состава.
 
     Все позиции точные (ручные, с упаковки, из базы): вилка схлопывается в итог.
-    Иначе вилка прежней оценки масштабируется пропорционально изменению итога.
+    Для смешанных приёмов пересчитываем разброс только оценочных позиций.
+    Если снимков нет, масштабируем прежнюю вилку пропорционально изменению итога.
     Уверенность приёма — минимум по позициям."""
     meal = conn.execute("SELECT * FROM meals WHERE id=?", (meal_id,)).fetchone()
     items = get_meal_items(conn, meal_id)
     total = int(meal["kcal_total"])
-    if not items or all(is_exact_item(i) for i in items) or old_total <= 0:
-        low = high = total
-    else:
-        old_low = min(meal["kcal_low"], old_total)
-        old_high = max(meal["kcal_high"], old_total)
-        ratio = total / old_total
-        low, high = min(total, round(old_low * ratio)), max(total, round(old_high * ratio))
+    low = high = total
+    try:
+        for item in items:
+            if is_exact_item(item):
+                continue
+            snap = json.loads(item["snapshot_json"] or "{}")
+            ratio = item["grams"] / snap["grams"]
+            low -= min(item["kcal"], round((snap["kcal"] - snap["kcal_low"]) * ratio))
+            high += round((snap["kcal_high"] - snap["kcal"]) * ratio)
+    except (ValueError, KeyError, TypeError, ZeroDivisionError):
+        # У старых записей есть только общий диапазон блюда.
+        ratio = total / old_total if old_total > 0 else 0
+        low = min(total, round(meal["kcal_low"] * ratio)) if old_total > 0 else total
+        high = max(total, round(meal["kcal_high"] * ratio))
     confidence = round(min(i["confidence"] for i in items), 2) if items else meal["confidence"]
     conn.execute("UPDATE meals SET kcal_low=?, kcal_high=?, confidence=? WHERE id=?",
                  (low, high, confidence, meal_id))
@@ -1084,15 +1117,17 @@ def apply_product_to_item(conn: sqlite3.Connection, item_id: int, name: str, kca
         item = conn.execute("SELECT * FROM meal_items WHERE id=?", (item_id,)).fetchone()
         if not item:
             return
+        old_total = conn.execute("SELECT kcal_total FROM meals WHERE id=?", (item["meal_id"],)).fetchone()[0]
         scale = item["grams"] / 100.0
-        kcal = max(0, round(kcal_100g * scale / 5) * 5)
+        kcal = max(0, round(kcal_100g * scale))
         conn.execute(
-            """UPDATE meal_items SET name_ru=?, kcal=?, protein_g=?, fat_g=?, carbs_g=?,
+            """UPDATE meal_items SET name_ru=?, name_en=?, kcal=?, protein_g=?, fat_g=?, carbs_g=?,
                kcal_100g=?, protein_100g=?, fat_100g=?, carbs_100g=?, food_ref_id=NULL,
                source='barcode', confidence=0.95, edited_by_user=1 WHERE id=?""",
-            (name, kcal, round(protein_100g * scale, 1), round(fat_100g * scale, 1),
+            (name, name, kcal, round(protein_100g * scale, 1), round(fat_100g * scale, 1),
              round(carbs_100g * scale, 1), kcal_100g, protein_100g, fat_100g, carbs_100g, item_id))
         _resum_meal(conn, item["meal_id"])
+        _refresh_range(conn, item["meal_id"], old_total)
         conn.execute("INSERT INTO meal_edits (meal_item_id, field, old_value, new_value) "
                      "VALUES (?,?,?,?)", (item_id, "barcode", item["name_ru"], name))
         conn.execute(
@@ -1104,11 +1139,13 @@ def apply_product_to_item(conn: sqlite3.Connection, item_id: int, name: str, kca
 
 def delete_item(conn: sqlite3.Connection, item_id: int) -> None:
     with write_transaction(conn):
-        item = conn.execute("SELECT meal_id FROM meal_items WHERE id=?", (item_id,)).fetchone()
+        item = conn.execute("""SELECT i.meal_id, m.kcal_total FROM meal_items i
+                               JOIN meals m ON m.id=i.meal_id WHERE i.id=?""", (item_id,)).fetchone()
         if not item:
             return
         conn.execute("DELETE FROM meal_items WHERE id=?", (item_id,))
         _resum_meal(conn, item["meal_id"])
+        _refresh_range(conn, item["meal_id"], item["kcal_total"])
 
 
 def _resum_meal(conn: sqlite3.Connection, meal_id: int) -> None:
@@ -1255,7 +1292,7 @@ def save_sleep(conn: sqlite3.Connection, user_id: int, wake_date: str,
 
 def first_weight_day(conn: sqlite3.Connection, user_id: int) -> date | None:
     row = conn.execute(
-        """SELECT local_date FROM body_measurements WHERE user_id=? AND weight_kg IS NOT NULL
+        """SELECT local_date FROM body_measurements WHERE user_id=? AND weight_kg > 0
            ORDER BY local_date LIMIT 1""",
         (user_id,),
     ).fetchone()
@@ -1543,14 +1580,15 @@ def update_meal_time(conn: sqlite3.Connection, user_id: int, meal_id: int, local
 
 
 def set_reminder(conn: sqlite3.Connection, user_id: int, kind: str, local_time: str,
-                 enabled: bool = True, days: str | None = None) -> None:
+                 enabled: bool = True, days: str | None = None, *, commit: bool = True) -> None:
     conn.execute(
         """INSERT INTO reminders (user_id, kind, local_time, enabled, days) VALUES (?,?,?,?,?)
            ON CONFLICT(user_id, kind) DO UPDATE SET local_time=excluded.local_time,
            enabled=excluded.enabled, days=COALESCE(excluded.days, reminders.days)""",
         (user_id, kind, local_time, int(enabled), days),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def due_reminders(conn: sqlite3.Connection, user_id: int, kind: str) -> sqlite3.Row | None:
@@ -1694,16 +1732,6 @@ def latest_weight_kg(conn: sqlite3.Connection, user_id: int) -> float | None:
         return float(row["weight_kg"])
     user = conn.execute("SELECT start_weight_kg FROM users WHERE id=?", (user_id,)).fetchone()
     return float(user["start_weight_kg"]) if user and user["start_weight_kg"] else None
-
-
-def last_adaptive_review_ordinal(conn: sqlite3.Connection, user_id: int) -> int | None:
-    """День последнего адаптивного пересмотра цели (toordinal) или None."""
-    row = conn.execute(
-        """SELECT valid_from FROM targets_history
-           WHERE user_id=? AND reason LIKE 'adaptive_tdee%' ORDER BY valid_from DESC LIMIT 1""",
-        (user_id,),
-    ).fetchone()
-    return datetime.strptime(row["valid_from"], "%Y-%m-%d").toordinal() if row else None
 
 
 # ------------------------------------------------------------ тяга к еде

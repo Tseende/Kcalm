@@ -17,10 +17,10 @@ from app.services import safety as safetysvc
 from app.services import water as watersvc
 from app.services.craving import week_lines as craving_week_lines
 from app.domain.targets import (ADAPTIVE_WINDOW_DAYS, INTAKE_COVERAGE, MIN_AGE, MIN_BMI,
-                                adaptive_tdee, bmi,
+                                adaptive_tdee, bmi, pa_from_pal, pal_from_pa, tee_iom,
                                 ewma_dated, kcal_floor_check, target_macros,
                                 value_at_or_before, weekly_slope)
-from app.services import referral, report
+from app.services import profile, referral, report, rhythm
 from app.services.food import meal_type_ru
 from app.storage import repo
 from app.textutil import esc
@@ -40,13 +40,6 @@ _NOT_FASTING_WARNING = ("⚠️ Замеров натощак мало, поэт
 def _weight_points(rows) -> list[tuple[int, float]]:
     """Замеры веса → [(toordinal даты, кг)]: тренд считаем по датам, а не по номеру замера."""
     return [(date.fromisoformat(r["local_date"]).toordinal(), r["weight_kg"]) for r in rows]
-
-
-def _target(db: sqlite3.Connection, uid: int):
-    row = repo.current_target(db, uid)
-    if row:
-        return row["kcal_target"], int(row["protein_g"] or 120)
-    return 2100, 120
 
 
 @router.message(Command("today"))
@@ -290,7 +283,7 @@ async def cmd_body(msg: Message, db: sqlite3.Connection) -> None:
         return
     age = None
     if user["birth_date"]:
-        age = local_today(user["tz"]).year - int(str(user["birth_date"])[:4])
+        age = profile.age_of(user, local_today(user["tz"]))
     latest = {k: rows[0][k] for k in rows[0].keys()}
     previous = {k: rows[1][k] for k in rows[1].keys()} if len(rows) > 1 else None
     when = rows[0]["local_date"]
@@ -385,12 +378,18 @@ async def cmd_target(msg: Message, db: sqlite3.Connection) -> None:
     if not row:
         await msg.answer("Цель ещё не рассчитана — заверши настройку профиля в приложении.")
         return
-    await msg.answer(
-        f"🎯 Цель: {row['kcal_target']} ккал/день · Б {row['protein_g']:g} / "
-        f"Ж {row['fat_g']:g} / У {row['carbs_g']:g}\n"
-        f"TDEE-оценка: {row['tdee_est']} · с {row['valid_from']} · причина: {row['reason']}\n"
-        "Пересчёт — раз в неделю по факту (адаптивный TDEE), шаг ≤ ±150 ккал."
-    )
+    macros = " / ".join(f"{name} {row[key]:g}" for name, key in
+                         (("Б", "protein_g"), ("Ж", "fat_g"), ("У", "carbs_g")) if row[key] is not None)
+    lines = [f"🎯 Цель {row['kcal_target']} ккал/день с {row['valid_from']}"]
+    if macros:
+        lines.append(macros)
+    if row["tdee_est"]:
+        lines.append(f"Оценка расхода {row['tdee_est']} ккал/день.")
+    if row["reason"] == "manual":
+        lines.append("Цель задана вручную. Недельный отчёт её не меняет.")
+    else:
+        lines.append("Пересчёт по записям не чаще раза в неделю, шаг до 150 ккал.")
+    await msg.answer("\n".join(lines))
 
 
 @router.message(Command("settings"))
@@ -516,39 +515,43 @@ async def cmd_sync_scale(msg: Message, db: sqlite3.Connection) -> None:
 
 # ------------------------------------------------------------ недельный отчёт
 
-def _week_stats(db: sqlite3.Connection, uid: int, end: date, target: int,
-                tdee_est: int | None) -> dict | None:
+def _covered_intake(by_day: dict[str, list], history) -> dict[str, int]:
+    """Проверяем полноту питания относительно нормы, действовавшей в день записи."""
+    intake = {}
+    for day, meals in by_day.items():
+        if len(rhythm.eaten(meals)) < 2 or any(m["incomplete"] for m in meals):
+            continue
+        goal = repo.target_on(history, day)
+        kcal = sum(m["kcal_total"] for m in meals)
+        if goal and kcal >= INTAKE_COVERAGE * goal["kcal_target"]:
+            intake[day] = kcal
+    return intake
+
+
+def _week_stats(db: sqlite3.Connection, uid: int, end: date, intake: dict[str, int],
+                history) -> dict | None:
     """Статистика недели, заканчивающейся `end`, для плато и недоучёта.
     None — данных мало: ≥5 дней с покрытием цели ≥80 % и ≥3 взвешиваний."""
     frm = (end - timedelta(days=6)).isoformat()
-    by_day: dict[str, int] = {}
-    counts: dict[str, int] = {}
-    incomplete_days = set()
-    for m in repo.range_meals(db, uid, frm, end.isoformat()):
-        if m["incomplete"]:
-            incomplete_days.add(m["local_date"])
-        by_day[m["local_date"]] = by_day.get(m["local_date"], 0) + m["kcal_total"]
-        counts[m["local_date"]] = counts.get(m["local_date"], 0) + 1
-    covered = [k for d, k in by_day.items() if k >= INTAKE_COVERAGE * target and counts[d] >= 2 and d not in incomplete_days]
+    covered = {d: k for d, k in intake.items() if frm <= d <= end.isoformat()}
     points = _weight_points(repo.trend_weight_series(db, uid, frm, end.isoformat())[0])
     if len(covered) < 5 or len(points) < 3 or points[-1][0] - points[0][0] < 4:
         return None
     slope = weekly_slope(points, window_days=7)
-    if slope is None or not tdee_est:
+    expenses = [repo.target_on(history, d)["tdee_est"] for d in covered]
+    if slope is None or not all(expenses):
         return None
-    avg = int(sum(covered) / len(covered))
-    return {"slope": slope, "avg_kcal": avg, "deficit": tdee_est - avg}
+    deficit = round((sum(expenses) - sum(covered.values())) / len(covered))
+    return {"slope": slope, "deficit": deficit}
 
 
-def _data_quality_notes(db: sqlite3.Connection, uid: int, today: date, target: int) -> list[str]:
+def _data_quality_notes(db: sqlite3.Connection, uid: int, today: date, intake, history) -> list[str]:
     """Плато и возможный недоучёт: осторожные гипотезы, не выводы."""
-    tgt = repo.current_target(db, uid)
-    tdee_est = tgt["tdee_est"] if tgt else None
-    this_week = _week_stats(db, uid, today, target, tdee_est)
+    this_week = _week_stats(db, uid, today, intake, history)
     if not this_week:
         return []
     notes: list[str] = []
-    prev_week = _week_stats(db, uid, today - timedelta(days=7), target, tdee_est)
+    prev_week = _week_stats(db, uid, today - timedelta(days=7), intake, history)
 
     def flagged(week: dict | None) -> bool:
         return bool(week) and week["deficit"] >= 200 and \
@@ -581,21 +584,27 @@ def weekly_report(db: sqlite3.Connection, uid: int, today: date | None = None,
     today = today or local_today(user["tz"])
     frm = (today - timedelta(days=6)).strftime("%Y-%m-%d")
     to = today.strftime("%Y-%m-%d")
-    meals = repo.range_meals(db, uid, frm, to)
-    by_day: dict[str, list] = {}
-    for m in meals:
-        by_day.setdefault(m["local_date"], []).append(m)
-    target, protein_tgt = _target(db, uid)
+    adaptive_from = (today - timedelta(days=ADAPTIVE_WINDOW_DAYS - 1)).isoformat()
+    history = db.execute(repo.TARGET_HISTORY_SQL, (uid,)).fetchall()
+    current = repo.target_on(history, to)
+    target = current["kcal_target"] if current else 2100
+    window: dict[str, list] = {}
+    for m in repo.range_meals(db, uid, adaptive_from, to):
+        window.setdefault(m["local_date"], []).append(m)
+    intake = _covered_intake(window, history)
+    by_day = {d: meals for d, meals in window.items() if d >= frm and rhythm.eaten(meals)}
     kcal_days = {d: sum(m["kcal_total"] for m in v) for d, v in by_day.items()
                  if not any(m["incomplete"] for m in v)}
-    avg = int(sum(kcal_days.values()) / len(kcal_days)) if kcal_days else 0
+    avg = round(sum(kcal_days.values()) / len(kcal_days)) if kcal_days else 0
+    avg_target = round(sum(repo.target_on(history, d)["kcal_target"] for d in kcal_days)
+                       / len(kcal_days)) if kcal_days and history else target
     late_evenings = [d for d, v in by_day.items()
                      if any(analytics.is_late(m["local_time"], user["eating_cutoff"]) for m in v)]
     weights, used_all_weights = repo.trend_weight_series(db, uid, frm, to)
     points = _weight_points(weights)
     slope = weekly_slope(points, window_days=7) if len(points) >= 2 else None
     lines = [f"📊 Неделя {frm[5:]}–{to[5:]}",
-             (f"Еда: {len(kcal_days)}/7 дней с расчётом, среднее {avg} ккал (цель {target})"
+             (f"Еда: {len(kcal_days)}/7 дней с расчётом, среднее {avg} ккал (цель {avg_target})"
               if kcal_days else "Еда: нет дней с рассчитанным итогом"),
              f"Поздние вечера: {len(late_evenings)}"]
     if points:
@@ -611,63 +620,60 @@ def weekly_report(db: sqlite3.Connection, uid: int, today: date | None = None,
     water_days = repo.water_by_day(db, uid, frm, to)
     if water_days:
         lines.append(f"Вода: в среднем {int(sum(water_days.values()) / len(water_days))} мл "
-                     f"({len(water_days)}/7 дней с записью, ориентир {watersvc.goal_for(db, user)})")
+                     f"({len(water_days)}/7 дней с записью, ориентир на сегодня {watersvc.goal_for(db, user)})")
     slp = repo.sleep_series(db, uid, frm, to)
     dur = [r["duration_min"] for r in slp if r["duration_min"]]
     if dur:
         lines.append(f"Сон: среднее {analytics.format_minutes(int(sum(dur) / len(dur)))}")
     care = bool(user["care_mode"])
     if not care:
-        lines += _data_quality_notes(db, uid, today, target)
+        lines += _data_quality_notes(db, uid, today, intake, history)
     flags = safetysvc.assess(db, user, today)
     lines += safetysvc.weekly_lines(db, user, today, flags)
     lines += craving_week_lines(db, uid, frm, to)
     # Окно расчёта расхода независимо от периода отчёта.
-    adaptive_from = (today - timedelta(days=ADAPTIVE_WINDOW_DAYS - 1)).isoformat()
-    adaptive_to = today.isoformat()
-    adaptive_meals = repo.range_meals(db, uid, adaptive_from, adaptive_to)
-    adaptive_by_day: dict[str, list] = {}
-    for meal in adaptive_meals:
-        adaptive_by_day.setdefault(meal["local_date"], []).append(meal)
-    intake_covered = {
-        date.fromisoformat(day).toordinal(): sum(m["kcal_total"] for m in day_meals)
-        for day, day_meals in adaptive_by_day.items()
-        if sum(m["kcal_total"] for m in day_meals) >= INTAKE_COVERAGE * target
-        and len(day_meals) >= 2 and not any(m["incomplete"] for m in day_meals)
-    }
-    adaptive_weights, _ = repo.trend_weight_series(db, uid, adaptive_from, adaptive_to)
+    adaptive_weights, _ = repo.trend_weight_series(db, uid, adaptive_from, to)
     height_cm = user["height_cm"]
     weight_kg = adaptive_weights[-1]["weight_kg"] if adaptive_weights else None
     current_bmi = bmi(weight_kg, height_cm)
-    if current_bmi is not None:
+    if current_bmi is not None and current and current["reason"] != "manual" and not user["onboarding_skipped"]:
         wp = _weight_points(adaptive_weights)
-        age = (today.year - int(str(user["birth_date"])[:4])) if user["birth_date"] else 35
+        age = profile.age_of(user, today)
         rate = user["target_rate_kg_week"] or 0
         if age < MIN_AGE or current_bmi < MIN_BMI:
             rate = max(rate, 0.0)                      # без дефицита, как при онбординге
         first_day = repo.first_weight_day(db, uid)
-        res = adaptive_tdee(wp, intake_covered, target,
+        if first_day:
+            first_day = max(first_day, date.fromisoformat(history[0]["valid_from"]))
+        previous = repo.recent_adaptive_target(db, uid, today)
+        last_day = date.fromisoformat(previous["valid_from"]).toordinal() if previous else None
+        pa = pa_from_pal(pal_from_pa(user["activity_pa"]), user["sex"])
+        reference = tee_iom(user["sex"], age, weight_kg, height_cm / 100, pa)
+        res = adaptive_tdee(wp, {date.fromisoformat(d).toordinal(): k for d, k in intake.items()}, target,
                             rate_kg_week=rate,
                             goal_weight_kg=user["goal_weight_kg"],
-                            last_review_day=repo.last_adaptive_review_ordinal(db, uid),
+                            last_review_day=last_day, reference_tdee=reference,
+                            previous_tdee=previous["tdee_est"] if previous else None,
                             today=today.toordinal(),
                             first_weight_day=first_day.toordinal() if first_day else None)
         frozen = safetydom.freeze_target_decrease(flags, care)
-        if res.new_target and frozen and res.new_target < target:
-            lines.append("🎯 Цель по калориям не снижаю: сейчас важнее самочувствие.")
-        elif res.new_target:
+        if res.new_target is not None:
             # адаптация не должна уводить цель ниже безопасного минимума
             new_kcal, raised = kcal_floor_check(res.new_target, user["sex"], age,
                                                 weight_kg, height_cm)
-            new_kcal = int(round(new_kcal))
-            protein, fat, carbs = target_macros(new_kcal, weight_kg, user["goal_weight_kg"])
-            if new_kcal == int(target):
+            if frozen and new_kcal < target:
+                new_kcal = target
+                raised = False
+                lines.append("🎯 Цель по калориям не снижаю: сейчас важнее самочувствие.")
+            elif new_kcal == target:
                 lines.append("🎯 Цель по факту сходится с текущей, оставляю как есть.")
             else:
-                repo.insert_target(db, uid, to, new_kcal, protein, fat,
-                                   carbs, res.tdee_est,
-                                   res.reason + ("_floor" if raised else ""))
                 lines.append(f"🎯 Пересчитал цель по факту: {int(target)} → {new_kcal} ккал/день")
+            # Записываем и пересмотр без изменения калорий: хранится новая оценка расхода
+            # и повторный запрос отчёта не сдвинет цель ещё раз на этой неделе.
+            protein, fat, carbs = target_macros(new_kcal, weight_kg, user["goal_weight_kg"])
+            repo.insert_target(db, uid, to, new_kcal, protein, fat, carbs, res.tdee_est,
+                               res.reason + ("_floor" if raised else ""))
             if raised:
                 lines.append("⚠️ По данным цель получалась ниже безопасного минимума — "
                              "оставил минимум. Если вес не идёт вниз, лучше обсудить питание с врачом.")

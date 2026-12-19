@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date, timedelta
+from itertools import groupby
 
 from app.domain import safety as dom
 from app.domain.targets import bmi, weekly_slope
@@ -15,12 +16,12 @@ def gather(db: sqlite3.Connection, user, today: date) -> dom.SafetyInputs:
     frm14 = (today - timedelta(days=13)).isoformat()
     to = today.isoformat()
     very_low = logged = 0
-    for offset in range(14):
-        day = (today - timedelta(days=offset)).isoformat()
-        totals = repo.day_totals(db, uid, day)
-        if totals["meals"]:
-            logged += 1
-        if totals["meals"] >= 2 and not totals["unresolved_items"] and totals["kcal"] < dom.VERY_LOW_KCAL:
+    meals = repo.range_meals(db, uid, frm14, to)
+    for _, group in groupby(meals, key=lambda m: m["local_date"]):
+        rows = list(group)
+        logged += 1
+        if (len(rows) >= 2 and not any(m["incomplete"] for m in rows)
+                and sum(m["kcal_total"] for m in rows) < dom.VERY_LOW_KCAL):
             very_low += 1
     events14 = repo.cravings_range(db, uid, frm14, to)
     events30 = repo.cravings_range(db, uid, (today - timedelta(days=29)).isoformat(), to)

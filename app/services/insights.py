@@ -12,6 +12,7 @@ from datetime import date, timedelta
 
 from app.db import read_batch
 from app.domain import analytics
+from app.domain.targets import protein_goal
 from app.services import rhythm
 from app.services import water as watersvc
 from app.services.rhythm import days_word  # noqa: F401  (используется и снаружи)
@@ -80,20 +81,20 @@ def day_facts(db: sqlite3.Connection, user, day: str) -> dict:
         (repo.DAY_TOTALS_SQL, (uid, day)),
         (repo.DAY_MEALS_SQL, (uid, day)),
         (CRAVINGS_OF_DAY_SQL, (uid, day, next_day)),
-        (f"""SELECT t.kcal_target, t.protein_g AS protein_target,
+        (f"""SELECT t.kcal_target, t.protein_g AS protein_target, t.reason,
                   a.steps, a.active_kcal, a.active_minutes, a.avg_hr, a.resting_hr,
                   s.duration_min, s.score, s.awake_min, s.deep_min,
                   (SELECT COALESCE(SUM(ml), 0) FROM water_log
                    WHERE user_id=? AND local_date=?) AS water,
                   (SELECT weight_kg FROM body_measurements WHERE user_id=? AND weight_kg IS NOT NULL
-                   ORDER BY local_date DESC LIMIT 1) AS latest_weight
+                   AND local_date<=? ORDER BY local_date DESC, id DESC LIMIT 1) AS latest_weight
            FROM (SELECT 1 AS sentinel) base
-           LEFT JOIN ({repo.CURRENT_TARGET_SQL}) t ON TRUE
+           LEFT JOIN ({repo.TARGET_ON_SQL}) t ON TRUE
            LEFT JOIN (SELECT steps, active_kcal, active_minutes, avg_hr, resting_hr
                       FROM activity_daily WHERE user_id=? AND local_date=? LIMIT 1) a ON TRUE
            LEFT JOIN (SELECT duration_min, score, awake_min, deep_min
                       FROM sleep_sessions WHERE user_id=? AND wake_date=? LIMIT 1) s ON TRUE""",
-         (uid, day, uid, uid, uid, day, uid, day)),
+         (uid, day, uid, day, uid, day, uid, day, uid, day)),
     )
     totals, metrics = totals_rows[0], metrics_rows[0]
     late = sum(m["kcal_total"] for m in meals
@@ -111,7 +112,7 @@ def day_facts(db: sqlite3.Connection, user, day: str) -> dict:
         "protein": round(float(totals["protein"])),
         "fat": round(float(totals["fat"])), "carbs": round(float(totals["carbs"])),
         "kcal_target": int(metrics["kcal_target"]) if metrics["kcal_target"] is not None else 2100,
-        "protein_target": int(metrics["protein_target"] or 120),
+        "protein_target": protein_goal(metrics["protein_target"], metrics["reason"]),
         "water": int(metrics["water"]),
         "water_goal": watersvc.water_goal_ml(metrics["latest_weight"] or user["start_weight_kg"]),
         "steps": metrics["steps"],
@@ -193,7 +194,7 @@ def scorecard_rows(f: dict) -> list[list[str]]:
         rows.append(["Калории", f"Учтено {_num(k)} ккал" if partial else f"{_num(k)} ккал",
                      f"{_num(t)}", "—" if partial else status])
     p, pt = f["protein"], f["protein_target"]
-    rows.append(["Белок", f"{p} г", f"{pt} г", _status(p / pt) if f["meals"] and not partial else "—"])
+    rows.append(["Белок", f"{p} г", f"{pt} г", _status(p / pt) if pt and f["meals"] and not partial else "—"])
     w, wg = f["water"], f["water_goal"]
     rows.append(["Вода", f"{_num(w)} мл", f"{_num(wg)} мл", _status(w / wg, 0.9, 0.5)])
     steps = f["steps"]
@@ -276,7 +277,7 @@ def day_tips(f: dict, closed: bool = True) -> tuple[list[str], list[Tip]]:
         tips.append(Tip("🥩", f"{why}Сегодня {protein} из {ptarget} г: добавь ещё около {need} г, "
                               f"например {_protein_idea(need)}.", 1 if active else 2,
                         action=f"Завтра: белок в каждый приём пищи, цель {ptarget} г"))
-    elif meals >= 2 and protein >= 0.9 * ptarget and not partial:
+    elif ptarget and meals >= 2 and protein >= 0.9 * ptarget and not partial:
         good.append(f"белок в норме ({protein} г)")
 
     water, goal = f["water"], f["water_goal"]
@@ -391,12 +392,13 @@ def week_facts(db: sqlite3.Connection, user, today: date) -> dict:
 def _energy_baseline(db: sqlite3.Connection, user, today: date) -> dict:
     """Оценка расхода из профиля (tdee_est цели) и базовый обмен: для сверки с браслетом."""
     from app.domain.targets import bmr_mifflin
-    tgt = repo.current_target(db, user["id"])
+    from app.services.profile import age_of
+    tgt = db.execute(repo.TARGET_ON_SQL, (user["id"], today.isoformat())).fetchone()
     tdee = tgt["tdee_est"] if tgt and tgt["tdee_est"] else None
     w = repo.latest_weight_kg(db, user["id"])
     if not tdee or not w or not user["height_cm"] or not user["birth_date"]:
         return {"tdee_est": tdee, "bmr": None}
-    age = today.year - int(str(user["birth_date"])[:4])
+    age = age_of(user, today)
     return {"tdee_est": tdee, "bmr": round(bmr_mifflin(user["sex"], age, float(w),
                                                        float(user["height_cm"])))}
 
@@ -408,18 +410,19 @@ def _avg(values: list[float]) -> float | None:
 
 def week_summary(days: list[dict]) -> dict:
     logged = [d for d in days if d["meals"] and not d.get("unresolved_items")]
+    drinks = [d for d in days if d["water"]]
     return {
         "logged": len(logged),
         "kcal": _avg([d["kcal"] for d in logged]),
         "protein": _avg([d["protein"] for d in logged]),
-        "water": _avg([d["water"] for d in days if d["water"]]),
-        "water_days": sum(1 for d in days if d["water"]),
+        "water": _avg([d["water"] for d in drinks]),
+        "water_days": len(drinks),
         "steps": _avg([d["steps"] for d in days]),
         "sleep": _avg([d["sleep_min"] for d in days]),
         "late_days": sum(1 for d in days if d["late_kcal"]),
-        "kcal_target": days[-1]["kcal_target"],
-        "protein_target": days[-1]["protein_target"],
-        "water_goal": days[-1]["water_goal"],
+        "kcal_target": round(_avg([d["kcal_target"] for d in logged])) if logged else days[-1]["kcal_target"],
+        "protein_target": round(_avg([d["protein_target"] for d in logged])) if logged else days[-1]["protein_target"],
+        "water_goal": round(_avg([d["water_goal"] for d in drinks])) if drinks else days[-1]["water_goal"],
     }
 
 
@@ -443,7 +446,7 @@ def week_scorecard(days: list[dict], care: bool) -> list[list[str]]:
                      "✅" if 0.85 <= ratio <= 1.1 else "🟡" if 0.7 <= ratio <= 1.2 else "⚠️"])
     if s["protein"] is not None:
         rows.append(["Белок", f"{_num(s['protein'])} г", f"{s['protein_target']} г",
-                     _status(s["protein"] / s["protein_target"])])
+                     _status(s["protein"] / s["protein_target"]) if s["protein_target"] else "—"])
     if s["water"] is not None:
         rows.append(["Вода", f"{_num(s['water'])} мл", f"{_num(s['water_goal'])} мл",
                      _status(s["water"] / s["water_goal"], 0.9, 0.5)])
@@ -489,7 +492,7 @@ def week_tips(wf: dict) -> tuple[list[str], list[Tip]]:
                               "по неделе пока приблизительные. Хватит и короткой записи, даже "
                               "«гречка с курицей».", 1))
 
-    if s["protein"] is not None and s["logged"] >= 3:
+    if s["protein"] is not None and s["protein_target"] and s["logged"] >= 3:
         if s["protein"] < 0.75 * s["protein_target"]:
             gap = int(s["protein_target"] - s["protein"])
             tips.append(Tip("🥩", f"Белка в среднем {_num(s['protein'])} из {s['protein_target']} г: "

@@ -18,7 +18,8 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from app.domain import analytics, intents, mealtime, matching, water
+from app.domain import analytics, intents, manual, mealtime, matching, water
+from app.domain.targets import protein_goal
 from app.domain import dishes as dishdom
 from app.domain import products as proddom
 from app import rich, topics
@@ -120,10 +121,6 @@ def _screenshot_confirm_kb(pending_id: int) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="✅ Записать", callback_data=f"screen_yes:{pending_id}"),
         InlineKeyboardButton(text="✖️ Не записывать", callback_data=f"screen_no:{pending_id}"),
     ]])
-
-
-def _target_row(db: sqlite3.Connection, uid: int):
-    return repo.current_target(db, uid)
 
 
 def _user_or_ask(msg: Message, db: sqlite3.Connection):
@@ -261,7 +258,9 @@ async def _finish_barcode(msg: Message, db: sqlite3.Connection, user, pending, g
         return
     ref = barcode._ref_from_row(row)
     u = barcode.understanding_for(ref, grams)
-    calc = foodsvc.calculate_meal([(u.items[0], ref)])
+    calc = manual.combine([manual.make_item(
+        ref.name_ru, grams, ref.kcal_100g, ref.protein_100g, ref.fat_100g, ref.carbs_100g,
+        source="barcode", food_ref_id=ref.food_id, edited=True, name_en=ref.name_en)])
     status = status or await msg.answer("🔢 считаю…")
     await _save_and_reply(msg, db, user, u, text=None, photo_path=None, source="text",
                           status=status, calc=calc)
@@ -1034,14 +1033,14 @@ def _build_card(db: sqlite3.Connection, user, local_date: str, local_time: str,
                 meal_type: str, calc, u=None, meal_id: int | None = None):
     """Карточка приёма: итоги дня берутся за дату самой записи, а не за «сегодня»."""
     uid = user["id"]
-    tgt = _target_row(db, uid)
+    tgt = db.execute(repo.TARGET_ON_SQL, (uid, local_date)).fetchone()
     target_kcal = tgt["kcal_target"] if tgt else 2100
-    protein_tgt = int(tgt["protein_g"]) if tgt else 120
+    protein_tgt = protein_goal(tgt["protein_g"], tgt["reason"]) if tgt else 120
     day = repo.day_totals(db, uid, local_date)
     is_late = analytics.is_late(local_time, user["eating_cutoff"])
     card = foodsvc.format_card(
         _when_label(user, local_date, local_time), foodsvc.meal_type_ru(meal_type), calc,
-        day["kcal"], target_kcal, int(day["protein"]), protein_tgt,
+        day["kcal"], target_kcal, round(day["protein"]), protein_tgt,
         late=is_late, late_kcal=calc.kcal_total if is_late else 0,
         unresolved_items=day["unresolved_items"],
     )

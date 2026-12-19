@@ -74,7 +74,7 @@ export function resultView(a, data, { care }) {
   const m = [macro(t('onb.protein'), tg.protein, 4, 'var(--c-p)'), macro(t('onb.fat'), tg.fat, 9, 'var(--c-f)'), macro(t('onb.carbs'), tg.carbs, 4, 'var(--c-c)')];
   const macros = care ? null : h('div', { class: 'onb-macros' }, m.map((x) => x.row),
     tg.water_ml ? h('div', { class: 'onb-water' }, icon('droplet', 18), t('onb.water', { v: tg.water_ml.toLocaleString(locale()) })) : null);
-  const chart = care ? null : goalChart(a, data);
+  const chart = care ? null : goalChart({ ...a, ...data.profile }, data);
   const notes = (data.notes || []).map((n) => h('div', { class: 'onb-note' }, n));
   const el = h('div', { class: 'onb-step onb-res' },
     h('div', { class: 'onb-head' }, onbImg('party', 88), h('h1', { class: 'onb-title' }, t('onb.ready'))),

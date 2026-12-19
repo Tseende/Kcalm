@@ -1,10 +1,8 @@
 """Юнит-тесты домена (без сети, без ключей). Запуск: .venv/bin/pytest -q"""
 from __future__ import annotations
 
-import json
 import os
 import tempfile
-from pathlib import Path
 
 import pytest
 
@@ -54,6 +52,16 @@ def test_range_golden():
                   fat_100g=5, carbs_100g=20, source="seed")
     ci = calculate_item(IngredientEstimate(name="x", grams_min=120, grams_max=180), ref)
     assert (ci.kcal_low, ci.kcal_high) == (240, 360)
+
+
+def test_fractional_grams_and_limits_apply_to_whole_range():
+    ref = FoodRef(name_ru="масло", name_en="oil", kcal_100g=900, protein_100g=0,
+                  fat_100g=100, carbs_100g=0, source="label")
+    item = calculate_item(IngredientEstimate(name="oil", grams_min=2, grams_max=3, explicit_grams=2.5), ref)
+    assert (item.grams, item.fat_g, item.kcal) == (2.5, 2.5, 22)
+    large = calculate_item(IngredientEstimate(name="oil", grams_min=3500, grams_max=4000), ref)
+    assert large.grams_min == large.grams == large.grams_max == 3000
+    assert large.kcal_low == large.kcal == large.kcal_high
 
 
 def test_validator_fixes_reversed_range():
@@ -111,6 +119,15 @@ def test_deficit_and_taper():
     assert below.taper_factor == 0.0
 
 
+@pytest.mark.parametrize(("weight", "rate"), [(80, -0.5), (90, 0.5)])
+def test_passing_goal_does_not_restart_adjustment(weight, rate):
+    profile = targets.compute_target("male", 35, weight, 178, 1.75, rate, goal_weight_kg=85)
+    assert profile.taper_factor == 0 and profile.kcal_target == profile.tdee_est
+    result = targets.adaptive_tdee([(d, weight) for d in range(28)], {d: 2500 for d in range(28)},
+                                  2500, rate, goal_weight_kg=85)
+    assert result.new_target == result.tdee_est == 2500
+
+
 def test_floor_male_1500():
     t = targets.compute_target("male", 35, 60, 170, 1.0, -0.7)
     assert t.kcal_target >= 1500 and t.floor_applied
@@ -137,6 +154,10 @@ def test_pal_from_pa_roundtrip():
 
 def test_min_goal_weight():
     assert targets.min_goal_weight(170) == 53.5
+    for height in range(120, 231):
+        goal = targets.min_goal_weight(height)
+        assert targets.bmi(goal, height) >= targets.MIN_BMI - 1e-10
+        assert targets.bmi(goal - 0.1, height) < targets.MIN_BMI
 
 
 def test_macros_on_goal_weight():
@@ -158,6 +179,13 @@ def test_macros_without_goal_weight_fit_high_weight_calorie_target():
     assert 4 * target.protein_g + 9 * target.fat_g + 4 * target.carbs_g == pytest.approx(
         target.kcal_target, abs=1
     )
+
+
+@pytest.mark.parametrize("goal", [None, 130, 200])
+def test_macros_fit_even_when_goal_weight_is_set(goal):
+    p, f, c = targets.target_macros(1500, 140, goal)
+    assert p > 0 and f > 0 and c >= 50
+    assert 4*p + 9*f + 4*c == pytest.approx(1500, abs=1)
 
 
 @pytest.mark.parametrize(("kcal", "carbs"), [(100, 25.0), (0, 0.0), (-1, 0.0)])
@@ -196,6 +224,20 @@ def test_current_target_uses_last_update_on_the_same_day(db):
     assert (facts["kcal_target"], facts["protein_target"]) == (2100, 125)
     days = queries.series(db, user, date(2026, 11, 27), 2)
     assert [day["target_kcal"] for day in days] == [2300, 2100]
+    for day in days:
+        facts = insights.day_facts(db, user, day["date"])
+        snapshot = queries.day_snapshot(db, user, date.fromisoformat(day["date"]), None)
+        assert snapshot["remaining_kcal"] == facts["kcal_target"] == day["target_kcal"]
+        assert snapshot["targets"]["protein"] == facts["protein_target"]
+
+
+def test_adaptive_smooths_and_bounds_estimates():
+    weights = [(d, 90) for d in range(28)]
+    for kcal, expected in ((2400, 2600), (5000, 3500), (1200, 2100)):
+        result = targets.adaptive_tdee(weights, {d: kcal for d in range(28)}, 2300,
+                                       reference_tdee=2800, previous_tdee=2800)
+        assert result.tdee_est == expected
+        assert abs(result.new_target - 2300) <= 150
 
 
 def test_adaptive_tdee_synthetic():
@@ -238,6 +280,35 @@ def test_adaptive_tdee_requires_enough_days_inside_window():
 
     res = targets.adaptive_tdee([(d, 100.0) for d in range(7)] * 2, intake, 2100)
     assert res.new_target is None and res.need_more_weighs == 1
+
+
+def test_adaptive_does_not_extrapolate_a_short_or_stale_cluster_of_weigh_ins():
+    intake = {d: 2100 for d in range(28)}
+    for days in (range(20, 28), range(17)):
+        result = targets.adaptive_tdee([(d, 90 + d * 0.1) for d in days], intake, 2100,
+                                      first_weight_day=-60, today=27)
+        assert result.tdee_est is None and result.new_target is None
+
+
+def test_adaptive_waits_full_week_and_resists_an_initial_weight_shift():
+    intake = {d: 2100 for d in range(28)}
+    weights = [(d, 100 - d / 11 + (2 if d < 7 else 0)) for d in range(28)]
+    early = targets.adaptive_tdee(weights, intake, 2250, last_review_day=21, today=27)
+    assert early.new_target is None
+    due = targets.adaptive_tdee(weights, intake, 2250, last_review_day=20, today=27)
+    assert due.tdee_est == 2800 and due.new_target == 2250
+
+
+def test_invalid_weight_does_not_extend_adaptation_history():
+    weights = [(-12, 0), *[(d, 90) for d in range(20)], (40, float("nan"))]
+    result = targets.adaptive_tdee(weights, {d: 2100 for d in range(20)}, 2100)
+    assert result.tdee_est is None and result.need_more_days == 2
+
+
+def test_adaptive_rejects_nonpositive_expenditure():
+    weights = [(d, 90 + 0.3 * d) for d in range(28)]
+    result = targets.adaptive_tdee(weights, {d: 2100 for d in range(28)}, 2250)
+    assert result.tdee_est is None and result.new_target is None
 
 
 def test_ewma_and_ols_gaps():
@@ -298,7 +369,9 @@ def test_plateau_threshold():
 
 
 def test_compare_late_weeks_threshold():
-    w = lambda late: {"late_evenings": late, "avg_late_kcal": 300, "late_share": 0.1}
+    def w(late):
+        return {"late_evenings": late, "avg_late_kcal": 300, "late_share": 0.1}
+
     assert analytics.compare_late_weeks([w(0)] * 2 + [w(5)] * 3) is None
     assert analytics.compare_late_weeks([w(0)] * 3 + [w(5)] * 3) is not None
 

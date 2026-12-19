@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from app.domain.targets import protein_goal
 from app.services import water as watersvc
 from app.storage import repo
 
@@ -46,7 +47,7 @@ def meal_json(db: sqlite3.Connection, meal: sqlite3.Row, *, item_rows=None, phot
     photos = [{"id": p["id"], "url": f"/api/photos/{p['id']}", "dish_id": p["dish_id"]}
               for p in photo_rows]
     kcal = int(meal["kcal_total"])
-    # правка граммов пересчитывает итог, но не диапазон: не отдаём диапазон, не содержащий итог
+    # В старых записях после правки граммов диапазон мог не содержать новый итог.
     low, high = min(int(meal["kcal_low"]), kcal), max(int(meal["kcal_high"]), kcal)
     items = [item_json(i) for i in item_rows]
     unresolved = sum(i["source"] == "unresolved" for i in items)
@@ -107,11 +108,8 @@ def product_json(product) -> dict:
 def target_values(user, target, water_goal: int) -> dict:
     if user["onboarding_skipped"]:
         return {"kcal": None, "protein": None, "fat": None, "carbs": None, "water_ml": water_goal}
-    protein = (target["protein_g"] or 0) if target else 0
-    if target and not protein and target["reason"] != "manual":
-        protein = 120
     return {"kcal": int(target["kcal_target"]) if target else 0,
-            "protein": _int(protein),
+            "protein": protein_goal(target["protein_g"], target["reason"]) if target else 0,
             "fat": _int(target["fat_g"] or 0) if target else 0,
             "carbs": _int(target["carbs_g"] or 0) if target else 0,
             "water_ml": water_goal}

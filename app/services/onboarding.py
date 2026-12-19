@@ -9,7 +9,7 @@ import math
 import sqlite3
 from datetime import timedelta
 
-from app.domain.targets import MAX_RATE, MIN_AGE, MIN_BMI, bmi, compute_target, min_goal_weight
+from app.domain.targets import KCAL_PER_KG, MAX_RATE, MIN_AGE, MIN_BMI, bmi, compute_target, min_goal_weight
 from app.services import profile as profilesvc
 from app.services import referral as referralsvc
 from app.services import water as watersvc
@@ -68,6 +68,12 @@ def complete(db: sqlite3.Connection, tg_id: int, data: dict, *, log_weight: bool
         weight, height = float(data["weight_kg"]), float(data["height_cm"])
     except (TypeError, ValueError) as exc:
         raise OnboardingError("Укажи корректные рост и вес.", "bad_profile") from exc
+    user = repo.get_user_by_tg(db, tg_id)
+    diary_weight = user is not None and user["onboarding_skipped"] and repo.weight_series(
+        db, user["id"], today.isoformat(), today.isoformat())
+    if diary_weight:
+        # После пропуска анкеты дневник уже может содержать вес за сегодня.
+        weight = float(diary_weight[-1]["weight_kg"])
     current_bmi = bmi(weight, height)
     if current_bmi is None:
         raise OnboardingError("Укажи корректные рост и вес.", "bad_profile")
@@ -95,7 +101,6 @@ def complete(db: sqlite3.Connection, tg_id: int, data: dict, *, log_weight: bool
     if not rate or goal >= weight:
         rate, goal = 0.0, weight                          # держим вес: цель равна текущему весу
 
-    user = repo.get_user_by_tg(db, tg_id)
     uid = user["id"] if user else repo.create_user(db, tg_id)
     pa, pal = profilesvc.ACTIVITY.get(activity, profilesvc.ACTIVITY[2])
     repo.update_user(
@@ -105,9 +110,7 @@ def complete(db: sqlite3.Connection, tg_id: int, data: dict, *, log_weight: bool
         goal_weight_kg=goal, target_rate_kg_week=-rate, care_mode=int(care), onboarded=1, onboarding_skipped=0,
     )
     # стартовый вес — первая запись журнала веса (без неё график и тренд пусты до первого взвешивания)
-    has_diary_weight = user is not None and user["onboarding_skipped"] and repo.weight_series(
-        db, uid, today.isoformat(), today.isoformat())
-    if log_weight and not has_diary_weight:
+    if log_weight and not diary_weight:
         repo.save_body_measurement(db, uid, today.isoformat(), {"weight_kg": weight}, "manual", 1.0)
 
     t = compute_target(sex=sex, age=age, weight_kg=weight, height_cm=height, pal=pal,
@@ -134,8 +137,11 @@ def complete(db: sqlite3.Connection, tg_id: int, data: dict, *, log_weight: bool
 
     fresh = repo.get_user_by_tg(db, tg_id)
     goal_date = None
-    if rate and goal < weight:
-        goal_date = (today + timedelta(days=math.ceil((weight - goal) / rate * 7))).isoformat()
+    # Ориентир при фактически назначенном дефиците с учётом порога и близости к цели.
+    deficit = t.tdee_est - kcal
+    if rate and goal < weight and deficit > 0:
+        days = math.ceil(round((weight - goal) * KCAL_PER_KG, 6) / deficit)
+        goal_date = (today + timedelta(days=days)).isoformat()
     return {
         "uid": uid, "kcal": kcal,
         "profile": profilesvc.profile_json(db, fresh, today),

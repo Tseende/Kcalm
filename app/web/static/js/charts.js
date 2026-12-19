@@ -225,12 +225,13 @@ export function lineChart({ points, height = 190, color = 'var(--c-accent)', uni
   return interactive(svg, items, { t: pad.t, b: pad.t + ih }, { markPoint: true });
 }
 
-/** bars: [{label, v}] target: number|null. Столбики со скруглёнными верхами, тап — тултип. */
+/** bars: [{label, v, target?}]. Дневная цель при наличии заменяет общую. */
 export function barChart({ bars, height = 170, decimals = 0, color = 'var(--c-accent)', target = null, status = null, animate = false, unitFmt, unit = '' }) {
   const vals = bars.map((b) => b.v).filter((v) => v !== null && v !== undefined);
   if (!vals.length) return empty();
   const pad = { l: 40, r: 12, t: 12, b: 22 };
-  const top = niceMax(Math.max(...vals, target || 0) * 1.05);
+  const targets = bars.map((b) => b.target ?? target);
+  const top = niceMax(Math.max(...vals, ...targets) * 1.05);
   const iw = W - pad.l - pad.r;
   const ih = height - pad.t - pad.b;
   const n = bars.length;
@@ -245,15 +246,18 @@ export function barChart({ bars, height = 170, decimals = 0, color = 'var(--c-ac
   bars.forEach((b, i) => {
     if (b.v === null || b.v === undefined) return;
     const y = yOf(b.v);
-    const st = status ? status(b.v) : null;   // 'good' | 'low' | 'over'
+    const st = status ? status(b.v, i) : null;   // 'good' | 'low' | 'over'
     const p = s('path', { d: topRound(x(i) - bw / 2, y, bw, Math.max(1, pad.t + ih - y), 3), class: 'ch-bar' + (st ? ' ch-' + st : '') + (animate ? ' ch-grow' : '') });
     if (animate) p.style.setProperty('--i', i);
     svg.append(p);
     items.push({ x: x(i), y, lines: [b.label, `${unitFmt ? unitFmt(b.v) : fmt(b.v, decimals)}${unit ? ' ' + unit : ''}`] });
   });
-  if (target) {
-    const y = yOf(target);
-    svg.append(s('line', { x1: pad.l, x2: W - pad.r, y1: y, y2: y, class: 'ch-target' }));
+  if (targets.every((v) => v > 0)) {
+    let path = 'M' + pad.l + ' ' + yOf(targets[0]);
+    targets.forEach((v, i) => {
+      if (i && v !== targets[i - 1]) path += ' H' + (pad.l + slot * i) + ' V' + yOf(v);
+    });
+    svg.append(s('path', { d: path + ' H' + (W - pad.r), fill: 'none', class: 'ch-target' }));
   }
   return interactive(svg, items, { t: pad.t, b: pad.t + ih });
 }
