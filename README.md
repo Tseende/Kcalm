@@ -94,7 +94,7 @@ When the bot isn't sure, it shows a range ("346–468 kcal") instead of pretendi
 |---|---|
 | Bot | `aiogram 3`, webhook or polling, APScheduler for the evening and weekly pushes |
 | Mini App | `aiohttp` in the same process, plain JS front end with no build step (`app/web/static`) |
-| LLM | OpenRouter with Jev 1.16 for photo classification, GPT-6.3 Astra for meal photos, GPT-6 Luna for labels, screenshots and chat, DeepSeek for text parsing, and a separate speech model |
+| LLM | OpenRouter with Jev 1.16 for photo classification, DeepSeek V4.1 Flash 1214 for meal photos, GPT-6 Luna for labels, screenshots and chat, DeepSeek for text parsing, and a separate speech model |
 | Data | SQLite locally or Turso (hosted SQLite) in production, SQL migrations |
 | Reports | `services/insights.py` (facts and rule-based tips), charts with matplotlib |
 | Deploy | Render (`render.yaml`), systemd units in `deploy/` for your own server |
@@ -150,7 +150,8 @@ and Turso is in [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md) (in Russian).
 | `ALLOWED_TG_IDS` | who may use the bot (comma-separated) |
 | `MODEL_TEXT`, `MODEL_VISION` | text and general image models (DeepSeek and GPT-6 Luna by default) |
 | `MODEL_PHOTO_KIND` | photo classifier via OpenRouter Decisions (default `typesafe/jev-1.16`). Set to the same value as `MODEL_VISION` to use the general image model directly |
-| `MODEL_FOOD_VISION` | real-time model for photos classified as food (default `openai/gpt-6.3-astra`) |
+| `MODEL_FOOD_VISION` | real-time model for photos classified as food (default `deepseek/deepseek-v4.1-flash-1214`) |
+| `MODEL_VISION_ESCALATION` | second opinion for meals with confidence below 0.50 (default `openai/gpt-6-luna`) |
 | `DAILY_LLM_LIMIT` | per-person daily limit of model calls |
 | `WEB_ENABLED`, `WEBAPP_URL` | turn on the Mini App |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | hosted database instead of a local file |

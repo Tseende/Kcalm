@@ -459,6 +459,11 @@ async def healthz(request: web.Request) -> web.Response:
     revision = os.getenv("RENDER_GIT_COMMIT", "")
     if re.fullmatch(r"[a-f0-9]{40}", revision):
         response.headers["X-Kcalm-Revision"] = revision[:12]
+        # Видно, переопределил ли Render модели из релиза, без публикации значений окружения.
+        config = request.app[CONFIG]
+        fields = ("model_food_vision", "model_vision_escalation")
+        overrides = [key for key in fields if getattr(config, key) != Config.model_fields[key].default]
+        response.headers["X-Kcalm-Vision-Overrides"] = ", ".join(overrides) or "none"
     return response
 
 

@@ -841,7 +841,15 @@ async def test_static_index_and_redirect(client, monkeypatch):
     health = await client.get("/healthz")
     assert health.status == 200 and (await health.json()) == {"ok": True}
     assert health.headers["X-Kcalm-Revision"] == "abcde12345ab"
+    assert health.headers["X-Kcalm-Vision-Overrides"] == "none"
     assert health.headers["Cache-Control"] == "no-store"
+
+
+async def test_health_reports_overridden_vision_settings_without_values(client, cfg, monkeypatch):
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "abcde12345" * 4)
+    cfg.model_food_vision = "custom/meal-model"
+    health = await client.get("/healthz")
+    assert health.headers["X-Kcalm-Vision-Overrides"] == "model_food_vision"
 
 
 async def test_versioned_assets_are_immutable_on_entire_module_tree(client):

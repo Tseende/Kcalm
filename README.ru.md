@@ -94,7 +94,7 @@
 |---|---|
 | Бот | `aiogram 3`, webhook или polling, планировщик APScheduler (вечерний и недельный пуш) |
 | Mini App | `aiohttp` в том же процессе, фронт на чистом JS без сборки (`app/web/static`) |
-| LLM | Через OpenRouter работают Jev 1.16 для определения типа кадра, GPT-6.3 Astra для фото блюд, GPT-6 Luna для этикеток, скриншотов и чата, DeepSeek для разбора текста и отдельная модель для голоса |
+| LLM | Через OpenRouter работают Jev 1.16 для определения типа кадра, DeepSeek V4.1 Flash 1214 для фото блюд, GPT-6 Luna для этикеток, скриншотов и чата, DeepSeek для разбора текста и отдельная модель для голоса |
 | Данные | SQLite локально или Turso (облачный SQLite) в продакшене, SQL-миграции |
 | Отчёты | `services/insights.py` (факты и советы правилами), графики на matplotlib |
 | Деплой | Render (`render.yaml`), systemd-юниты в `deploy/` для своего сервера |
@@ -150,7 +150,8 @@ python3 -m http.server 8770 --directory app/web/static
 | `ALLOWED_TG_IDS` | кому можно пользоваться ботом (через запятую) |
 | `MODEL_TEXT`, `MODEL_VISION` | модели для текста и общего анализа изображений (по умолчанию DeepSeek и GPT-6 Luna) |
 | `MODEL_PHOTO_KIND` | классификатор снимков через OpenRouter Decisions (по умолчанию `typesafe/jev-1.16`). Значение, совпадающее с `MODEL_VISION`, вернёт определение типа кадра общей модели |
-| `MODEL_FOOD_VISION` | модель для распознавания блюд на фото в реальном времени (по умолчанию `openai/gpt-6.3-astra`) |
+| `MODEL_FOOD_VISION` | модель для распознавания блюд на фото в реальном времени (по умолчанию `deepseek/deepseek-v4.1-flash-1214`) |
+| `MODEL_VISION_ESCALATION` | перепроверка блюд при уверенности ниже 0,50 (по умолчанию `openai/gpt-6-luna`) |
 | `DAILY_LLM_LIMIT` | лимит запросов к модели на человека в сутки |
 | `WEB_ENABLED`, `WEBAPP_URL` | включить Mini App |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | облачная база вместо локального файла |

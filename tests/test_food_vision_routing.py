@@ -18,7 +18,7 @@ from tests.test_photo_flow import db as db
 from tests.test_speed import _jpeg_b64, _size
 
 JEV = "typesafe/jev-1.16"
-ASTRA = "openai/gpt-6.3-astra"
+FLASH = "deepseek/deepseek-v4.1-flash-1214"
 LUNA = "openai/gpt-6-luna"
 PLATE = {"items": [{"name_ru": "гречка", "amount": {"grams_range": [200, 260]}}],
          "overall_confidence": 0.84, "photo_kind": "meal"}
@@ -28,7 +28,7 @@ def _choice(kind, confidence=0.98):
     return {"type": "choice", "choice": kind, "confidence": confidence}
 
 
-async def test_openrouter_meal_goes_to_realtime_astra_only_after_routing(monkeypatch, db):
+async def test_openrouter_meal_goes_to_flash_1214_only_after_routing(monkeypatch, db):
     sent = []
     uid = repo.create_user(db, 123)
     original = _jpeg_b64((1600, 1200))
@@ -51,7 +51,7 @@ async def test_openrouter_meal_goes_to_realtime_astra_only_after_routing(monkeyp
         result = await meals.parse_images([original], "ужин", uid, db)
     assert result.items[0].grams_mid == 230
     assert [(url, body["model"]) for url, body in sent] == [
-        ("/api/v1/decisions", JEV), ("/api/v1/chat/completions", ASTRA)]
+        ("/api/v1/decisions", JEV), ("/api/v1/chat/completions", FLASH)]
     first, second = [body for _, body in sent]
     assert set(first) == {"model", "state", "questions"}
     assert "ужин" not in str(first)
@@ -60,7 +60,9 @@ async def test_openrouter_meal_goes_to_realtime_astra_only_after_routing(monkeyp
     preview = question["instructions"][1]
     assert preview["type"] == "image_url"
     assert _size(preview["image_url"]["url"].split(",")[1]) == (768, 576)
-    assert "temperature" not in second and "provider" not in second
+    assert second["temperature"] == 0.1
+    assert second["reasoning"] == {"enabled": False}
+    assert second["provider"] == {"order": ["DeepSeek"], "allow_fallbacks": False}
     assert second["response_format"] == {"type": "json_object"}
     assert second["messages"][0]["content"][-1]["image_url"]["url"].split(",")[1] == original
     assert "ужин" in second["messages"][0]["content"][0]["text"]
@@ -70,9 +72,28 @@ async def test_openrouter_meal_goes_to_realtime_astra_only_after_routing(monkeyp
     assert llm.used_today(db, uid) == 2
 
 
+@pytest.mark.parametrize("confidence, expected", [(0.49, [FLASH, LUNA]), (0.50, [FLASH])])
+async def test_only_uncertain_meals_get_a_second_opinion(monkeypatch, confidence, expected):
+    calls = []
+
+    async def decide(*args, **kwargs):
+        return {"photo_0": _choice("meal")}
+
+    async def chat(purpose, messages, model, **kwargs):
+        assert purpose == "food_vision"
+        calls.append(model)
+        return (dict(PLATE, overall_confidence=confidence) if model == FLASH else PLATE), model
+
+    monkeypatch.setattr(llm, "decisions", decide)
+    monkeypatch.setattr(llm, "chat_json", chat)
+    result = await food.parse_photo(_jpeg_b64((400, 400)), None, None, None)
+    assert calls == expected
+    assert result.overall_confidence == (0.84 if LUNA in expected else confidence)
+
+
 @pytest.mark.parametrize("kind", ["label", "other"])
 @pytest.mark.parametrize("count", [1, 2])
-async def test_non_meal_never_reaches_astra(monkeypatch, kind, count):
+async def test_non_meal_never_reaches_food_model(monkeypatch, kind, count):
     calls = []
 
     async def decide(purpose, state, questions, model=None, **kw):
@@ -112,7 +133,7 @@ async def test_mixed_album_only_sends_food_frames_and_matching_dishes(monkeypatc
     dish = {"id": 2, "kind": "plate", "name": "Белая", "diameter_cm": 24}
     await meals.parse_images(images, None, None, None,
                              [None, dish, None, None], groups=[1, 2, 3, 2])
-    assert [(p, m) for p, m, _ in calls] == [("photo_kind", JEV), ("photo_kind", LUNA), ("food_vision", ASTRA)]
+    assert [(p, m) for p, m, _ in calls] == [("photo_kind", JEV), ("photo_kind", LUNA), ("food_vision", FLASH)]
     label_parts = [p for p in calls[1][2] if p["type"] == "image_url"]
     assert len(label_parts) == 1 and label_parts[0]["image_url"]["url"].split(",")[1] == images[0]
     content = calls[2][2]
@@ -140,7 +161,7 @@ async def test_luna_only_rechecks_uncertain_images(monkeypatch, answer):
     monkeypatch.setattr(llm, "decisions", decide)
     monkeypatch.setattr(llm, "chat_json", chat)
     assert (await meals.parse_images(images, None, None, None)).items
-    assert seen == [(LUNA, [images[1]]), (ASTRA, [images[0]])]
+    assert seen == [(LUNA, [images[1]]), (FLASH, [images[0]])]
 
 
 @pytest.mark.parametrize("response", [httpx.Response(503), httpx.Response(200, json={"answers": []})])
@@ -225,13 +246,13 @@ async def test_unavailable_food_model_reuses_only_selected_images(monkeypatch):
             return {"photos": [{"kind": "label"}, {"kind": "meal"}]}, model
         content = messages[0]["content"]
         calls.append((model, [p["image_url"]["url"].split(",")[1] for p in content if p["type"] == "image_url"]))
-        if model == ASTRA:
+        if model == FLASH:
             raise llm.LLMError("unavailable")
         return PLATE, model
 
     monkeypatch.setattr(llm, "chat_json", chat)
     assert (await meals.parse_images(["QQ==", "Qg=="], None, None, None)).items
-    assert calls == [(ASTRA, ["Qg=="]), (LUNA, ["Qg=="])]
+    assert calls == [(FLASH, ["Qg=="]), (LUNA, ["Qg=="])]
 
 
 @pytest.mark.parametrize("error", [llm.LLMTimeoutError, llm.LLMLimitError])
@@ -248,7 +269,7 @@ async def test_timeout_or_quota_stops_album_without_extra_requests(monkeypatch, 
     monkeypatch.setattr(llm, "chat_json", chat)
     with pytest.raises(error):
         await meals.parse_images(["QQ==", "Qg=="], None, None, None)
-    assert calls == ([LUNA] if failure == "photo_kind" else [LUNA, ASTRA])
+    assert calls == ([LUNA] if failure == "photo_kind" else [LUNA, FLASH])
 
 
 async def test_direct_labels_screens_and_text_keep_their_models(monkeypatch):
@@ -263,4 +284,4 @@ async def test_direct_labels_screens_and_text_keep_their_models(monkeypatch):
     await screens.parse_screenshot("Qg==", None, None)
     await food.parse_text("обед", None, None)
     assert calls == [("label_parse", LUNA), ("screenshot_parse", LUNA), ("food_text", get_config().model_text)]
-    assert all(model != ASTRA for _, model in calls)
+    assert all(model != FLASH for _, model in calls)

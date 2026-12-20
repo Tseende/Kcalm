@@ -37,8 +37,8 @@ class Config(BaseSettings):
     openrouter_api_key: str = ""
     model_photo_kind: str = "typesafe/jev-1.16"  # выбор категории снимка через Decisions API
     model_vision: str = "openai/gpt-6-luna"
-    model_food_vision: str = "openai/gpt-6.3-astra"  # только распознавание блюд, обычный API
-    model_vision_escalation: str = "deepseek/deepseek-v4.1-flash"
+    model_food_vision: str = "deepseek/deepseek-v4.1-flash-1214"  # только распознавание блюд, обычный API
+    model_vision_escalation: str = "openai/gpt-6-luna"
     vision_prompt: str = "vision"     # имя файла app/prompts/<имя>.md для распознавания фото; боевой «vision», кандидат «vision_v3»
     model_text: str = "deepseek/deepseek-v4.1-flash-1017"   # по умолчанию DeepSeek, а не Google: в облаке .env нет
     model_text_provider: str = "DeepSeek"   # закрепить провайдера (без тихого перехода к другому); пусто — не закреплять
