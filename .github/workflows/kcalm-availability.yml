@@ -1,0 +1,39 @@
+name: Kcalm availability
+
+on:
+  schedule:
+    # Два запуска до 08:00 дают время на очередь GitHub и холодный старт Render.
+    - cron: '51,57 7 * * *'
+      timezone: Europe/Minsk
+    # Днём сам бот проверяет доступность каждые 6 минут. Здесь страховка после сбоя.
+    - cron: '7 8-22 * * *'
+      timezone: Europe/Minsk
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/kcalm-availability.yml']
+
+permissions: {}
+
+jobs:
+  health:
+    if: github.repository == 'Tseende/Kcalm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TZ: Europe/Minsk
+    steps:
+      - name: Check Kcalm on Render
+        shell: bash
+        run: |
+          # Не будить сервис ночью, даже если планировщик задержал запуск.
+          now=$(date +%H%M)
+          if [[ "$now" < "0751" || "$now" > "2259" ]]; then exit 0; fi
+          for attempt in 1 2 3; do
+            if curl --fail --silent --show-error --connect-timeout 10 --max-time 80 \
+                https://kcalm.onrender.com/healthz | jq -e '.ok == true'; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
