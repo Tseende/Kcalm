@@ -1039,6 +1039,11 @@ export default {
   "tab.sections": "Sections",
   // today
   "today.eaten": "Eaten {a} of {b} kcal",
+  "today.summary": "Day summary",
+  "today.greeting.morning": "Good morning{name}!",
+  "today.greeting.day": "Good afternoon{name}!",
+  "today.greeting.evening": "Good evening{name}!",
+  "today.greeting.night": "Hello{name}!",
   "today.over_cap": "over target",
   "today.left_cap": "left",
   "today.kcal_card": "Calories and macros",

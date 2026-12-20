@@ -14,11 +14,26 @@ const waterUndo = new Map(); // date -> water entries added in this session
 let waterQueue = Promise.resolve();
 let waterPending = 0;
 let waterNeedsRefresh = false;
-let firstPaint = true; // animate the ring once per visit (and on day switch), not on every refresh
+let firstPaint = true; // animate the ring on the first opening only
 let oftenCache = null; // last /frequent answer, painted instantly on re-render
 
 const GROUPS = ['breakfast', 'lunch', 'dinner', 'snack'];
 const openGroups = new Set();   // раскрытые группы приёмов: «дата:тип»
+
+function diaryTitle(isToday) {
+  if (!isToday) return t('today.summary');
+  const user = api._me?.user;
+  const name = user?.first_name?.trim();
+  const now = new Date();
+  let hour = now.getHours();
+  if (user?.tz) {
+    try {
+      hour = Number(now.toLocaleString('en-GB', { timeZone: user.tz, hour: '2-digit', hourCycle: 'h23' }));
+    } catch { /* Если часовой пояс неизвестен, используем время устройства. */ }
+  }
+  const key = hour < 5 || hour >= 23 ? 'night' : hour < 12 ? 'morning' : hour < 18 ? 'day' : 'evening';
+  return t('today.greeting.' + key, { name: name ? ', ' + name : '' });
+}
 
 export default async function render(root, ctx) {
   const qd = ctx.query.date || history.state?.diaryDate;
@@ -41,8 +56,13 @@ export default async function render(root, ctx) {
   }, { capture: true });
   root.append(view);
 
-  const sw = dateSwitch(curDate, (d, dir) => { curDate = d; rememberDate(); firstPaint = true; load({ dir }); });
+  const sw = dateSwitch(curDate, (d, dir) => { curDate = d; rememberDate(); load({ dir }); });
   view.append(sw.el, body);
+  // После настройки профиля кеш сброшен. Приветствие не должно задерживать загрузку дня.
+  if (!api._me) api.me().then(() => {
+    const title = body.querySelector('.diary-title');
+    if (ctx.alive() && title) title.textContent = diaryTitle(curDate === todayISO());
+  }).catch(() => {});
 
   async function load({ quiet = false, dir = 0 } = {}) {
     const date = curDate;
@@ -74,19 +94,23 @@ export default async function render(root, ctx) {
 
     // hero: one big calorie ring (green -> teal, soft orange past 100 %), macros below
     const P = day.totals.protein; const F = day.totals.fat; const C = day.totals.carbs;
-    const animate = firstPaint;
+    const animate = firstPaint && !reducedMotion();
     firstPaint = false;
     const num = h('div', { class: 'ring-num' + (over ? ' over' : '') });
     const displayKcal = partial ? eaten : Math.abs(remaining);
-    if (animate) countUp(num, displayKcal); else num.textContent = fmtKcal(displayKcal);
+    if (animate) countUp(num, displayKcal, { ms: 460 });
+    else num.textContent = fmtKcal(displayKcal);
     const ringBox = h('div', { class: 'ring-box' },
-      kcalRing({ value: eaten, max: tgt.kcal, size: 208, stroke: 20, animate, label: t('today.eaten', { a: fmtKcal(eaten), b: fmtKcal(tgt.kcal) }) }),
+      kcalRing({ value: eaten, max: tgt.kcal, size: 168, stroke: 13, animate, label: t('today.eaten', { a: fmtKcal(eaten), b: fmtKcal(tgt.kcal) }) }),
       h('div', { class: 'ring-center' },
         h('div', { class: 'ring-cap' }, partial ? t('nutrition.counted') : over ? t('today.over_cap') : t('today.left_cap')),
         num,
         h('div', { class: 'ring-unit' }, t('unit.kcal'))));
     const kcalCard = h('section', { class: 'card kcal-card' + (over ? ' is-over' : ''), 'aria-label': t('today.kcal_card') });
-    kcalCard.append(h('div', { class: 'kcal-top' }, ringBox,
+    const panorama = h('div', { class: 'diary-panorama' },
+      document.getElementById('diary-landscape').content.cloneNode(true),
+      h('h1', { class: 'diary-title' }, diaryTitle(curDate === todayISO())), ringBox);
+    kcalCard.append(h('div', { class: 'kcal-top' }, panorama,
       h('div', { class: 'kcal-sub' },
         h('div', null, partial ? t('nutrition.incomplete', { n: partial }) :
           t('today.eaten', { a: fmtKcal(eaten), b: fmtKcal(tgt.kcal) })))));
@@ -127,6 +151,7 @@ export default async function render(root, ctx) {
   function draw(day, { dir = 0, fresh = false } = {}) {
     const tgt = day.targets;
     const kcalCard = tgt.kcal ? targetCard(day) : h('section', { class: 'card stack-sm' },
+      h('h1', { class: 'diary-title' }, diaryTitle(curDate === todayISO())),
       h('div', { class: 'muted small' }, t('nutrition.counted')),
       h('b', { class: 'target-kcal' }, fmtKcal(day.totals.kcal) + ' ' + t('unit.kcal')),
       h('div', null, macroLine(day.totals)),
@@ -245,9 +270,9 @@ export default async function render(root, ctx) {
     if (dir && !reducedMotion()) {
       dayTransition?.cancel();
       dayTransition = body.animate?.([
-        { opacity: 0, transform: `translateX(${dir > 0 ? 12 : -12}px)` },
+        { opacity: .35, transform: `translateX(${dir > 0 ? 12 : -12}px)` },
         { opacity: 1, transform: 'none' },
-      ], { duration: 260, easing: 'cubic-bezier(.4, 0, .2, 1)' });
+      ], { duration: 220, easing: 'cubic-bezier(.2, .8, .25, 1)' });
     } else if (fresh) staggerIn(body, kids);
   }
 

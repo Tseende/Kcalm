@@ -64,8 +64,10 @@ function buildTabbar() {
 function setActiveTab(tab) {
   tabbar.hidden = !tab;
   document.body.classList.toggle('has-tabbar', !!tab);
-  tabbar.querySelectorAll('.tab[data-tab]').forEach((a) => {
+  tabbar.querySelectorAll('.tab').forEach((a, index) => {
+    if (!a.dataset.tab) return;
     const on = a.dataset.tab === tab;
+    if (on) tabbar.style.setProperty('--tab-position', index);
     a.classList.toggle('active', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });

@@ -1039,6 +1039,11 @@ export default {
   "tab.sections": "Разделы",
   // today
   "today.eaten": "Съедено {a} из {b} ккал",
+  "today.summary": "Итоги дня",
+  "today.greeting.morning": "Доброе утро{name}!",
+  "today.greeting.day": "Добрый день{name}!",
+  "today.greeting.evening": "Добрый вечер{name}!",
+  "today.greeting.night": "Привет{name}!",
   "today.over_cap": "сверх нормы",
   "today.left_cap": "осталось",
   "today.kcal_card": "Калории и БЖУ",

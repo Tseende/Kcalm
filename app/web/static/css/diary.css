@@ -1,0 +1,210 @@
+/* Общие цвета и поверхности дневника. Цвета темы «Космос» берутся из app.css. */
+:root {
+  --r-card: 20px; --r-card-lg: 24px; --r-ctl: 14px;
+  --tab-h: 62px;
+  --ease-out: cubic-bezier(.2,.8,.25,1);
+  --surface-shadow: 0 2px 6px rgba(20,60,55,.035), 0 8px 24px rgba(20,60,55,.035);
+  --rim: color-mix(in srgb, var(--c-text) 6%, transparent);
+}
+html.scheme-light {
+  --c-bg: #f2f6f5; --c-text: #162f32; --c-hint: #5e7376; --c-header: #52696a;
+  --c-btn: #00796b; --c-link: #006f63; --c-sep: #dce6e4; --c-fill: #e4edeb;
+  --c-p: #5986ea; --c-f: #f9a44c; --c-c: #21b799; --c-water: #0c8ac6;
+  --c-sleep: #8463c8; --c-weight: #cf6888; --c-green: #16a77e; --c-teal: #0f9cb2;
+}
+html.scheme-dark {
+  --c-bg: #0d171c; --c-card: #19272e; --c-text: #f4fafb; --c-hint: #a4bac2; --c-header: #bbccd2;
+  --c-btn: #117968; --c-link: #70e3c9; --c-accent: var(--c-link);
+  --c-tonal: #24413f; --c-fill: #283a43; --c-sep: #32434d; --c-seg-on: #3c555f;
+  --c-green: #54deb1; --c-teal: #47c4ea; --c-p: #81a8ff; --c-f: #ffb659; --c-c: #54deb1;
+  --c-sleep: #b49bff; --c-weight: #f99cb9;
+}
+html.scheme-dark :is(.icon-btn:not(.danger), .btn-secondary, .back-btn, .btn-link:not(.danger), .btn-tonal, .tab.active,
+  .meal-catalog-plus, .target-how summary, .row-check, .badge, .step, .drink-water, .own-tag, .onb-back, .onb-skip,
+  .onb-hello, .onb-card-extra, .onb-badge, .onb-pill, .onb-opt, .wform-last, .fav-add span, .edit-btn.on, .meal-actions .act) {
+  color: var(--c-link);
+}
+html.scheme-light :is(.chip-delta.good, .an2-hint.good, .water-sub.done) { color: #006451; }
+html.scheme-light :is(.an2-hint.bad, .st-streak, .today .macro.is-over .macro-left, .today .ring-num.over) { color: #a64b02; }
+.screen :is(.card, .list, .hero-card, .stat-tile) {
+  box-shadow: inset 0 0 0 1px var(--rim), var(--surface-shadow);
+}
+.section-title { margin-inline: 5px; font-size: 15px; font-weight: 650; color: var(--c-text); text-transform: none; }
+.section-title, .today .section-title { letter-spacing: -.015em; }
+.list.tiles .row { padding-block: 11px; }
+.list.tiles .row-title { font-weight: 500; font-size: 16px; }
+.row-sub, .row-value { line-height: 1.35; }
+.appearance-row .row-value { font-size: 14px; }
+.card.profile { background: linear-gradient(118deg, var(--c-card) 32%, color-mix(in srgb, var(--c-accent) 11%, var(--c-card))); }
+.card.profile .row-title { font-size: 21px; font-weight: 700; overflow-wrap: anywhere; }
+.profile .bar-goal i { background: linear-gradient(90deg, var(--c-green), var(--c-teal)); }
+.profile .avatar { box-shadow: 0 0 0 4px var(--c-card), 0 3px 12px var(--rim); }
+.seg { border-radius: 15px; padding: 4px; }
+.seg button { border-radius: 11px; min-height: 36px; font-size: 14px; }
+.seg button.active { box-shadow: 0 1px 5px rgba(20,60,55,.12); }
+.an-hero .an-title { white-space: normal; overflow-wrap: anywhere; }
+.an2-val { white-space: normal; text-align: right; max-width: 60%; }
+.st-hero-head { flex-wrap: wrap; }
+.st-hero .st-hero-val { white-space: nowrap; }
+.st-hero-k, .stat-tile-title { color: var(--c-header); font-weight: 550; }
+.cap-sub { opacity: .95; }
+.cap-main { background: linear-gradient(112deg, var(--c-btn), color-mix(in srgb, var(--c-btn) 78%, var(--c-teal))); }
+html.scheme-cosmic .cap-main { background: var(--c-btn); }
+.cap-mini { box-shadow: inset 0 0 0 1px var(--rim); }
+.cap-mini-l { font-size: 14px; font-weight: 550; }
+
+/* Подсветка скользит под активной вкладкой. Все пять кнопок имеют одинаковую ширину. */
+.tabbar {
+  max-width: 560px; margin-inline: auto; padding-inline: 0;
+  background: var(--c-card); -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: 0 -4px 24px rgba(17,45,48,.045); border-color: var(--rim);
+}
+.tabbar::before {
+  content: ""; position: absolute; top: 5px; left: 0; width: 20%; height: calc(var(--tab-h) - 10px);
+  transform: translateX(calc(var(--tab-position, 0) * 100%)) scaleX(.93);
+  transition: transform .28s var(--ease-out); border-radius: 17px;
+  background: var(--c-tonal); pointer-events: none;
+}
+.tabbar .tab { position: relative; font-size: 11px; letter-spacing: -.01em; font-weight: 550; transition: color .18s; }
+.tabbar .tab.active { font-weight: 650; }
+.tab .ico { transition: transform .24s var(--ease-out); }
+.tab.active .ico { transform: translateY(-1px); }
+.tabbar .plus-circle {
+  width: 46px; height: 46px; box-shadow: 0 4px 12px color-mix(in srgb, var(--c-btn) 25%, transparent);
+  transition: transform .2s var(--ease-out);
+}
+.plus-circle svg { width: 25px; height: 25px; stroke-width: 2.2; }
+@media (min-width: 561px) { .tabbar { border-radius: 22px 22px 0 0; } }
+@media (max-width: 359px) { .tabbar .tab { font-size: 10px; } }
+
+/* Сводка дня */
+html:not(.fs) .today > .date-switch { margin-top: -6px; padding-inline: 14px; }
+html:not(.fs) .today > .date-switch .icon-btn { background: var(--c-card); box-shadow: inset 0 0 0 1px var(--rim); }
+.today .date-main { font-weight: 650; }
+.date-switch .date-label { padding-inline: 0; min-width: 0; }
+.date-switch .date-main { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-transform: none; }
+.date-switch .date-main::first-letter { text-transform: uppercase; }
+/* На телефонах полная дата не помещается между системными кнопками Telegram. */
+@media (max-width: 459px) {
+  html.fs .screen > .date-switch.page-head {
+    position: sticky; inset: var(--safe-t) auto auto; margin: -8px -16px 0; padding: 0 8px;
+    background: var(--c-bg) !important;
+  }
+  html.fs .screen > .date-switch.page-head .date-sub { display: block; }
+}
+.today .date-sub { margin-top: 2px; font-size: 13px; }
+.today .kcal-card { overflow: hidden; gap: 13px; padding: 0 16px 14px; }
+.today .kcal-top { gap: 4px; align-items: stretch; }
+.diary-panorama {
+  --sky: #cdeeed; --horizon: #fff3d4; --ridge: #b2d8d1; --hills: #81c3b9;
+  --forest: #57a69e; --pines: #287c79; --lake: #a5dad6;
+  position: relative; isolation: isolate; display: flex; flex-direction: column; align-items: center;
+  background: linear-gradient(var(--sky), var(--horizon) 58%, var(--c-card) 97%);
+  margin-inline: -16px; padding: 17px 12px 9px; gap: 13px;
+}
+.scheme-dark .diary-panorama {
+  --sky: #19304b; --horizon: #526984; --ridge: #406581; --hills: #2a5369;
+  --forest: #193b4e; --pines: #112633; --lake: #3e6d82;
+}
+.scheme-cosmic .diary-panorama {
+  --sky: #351845; --horizon: #b46288; --ridge: #884c81; --hills: #683665;
+  --forest: #46234c; --pines: #2d1438; --lake: #8d5c9d;
+}
+.diary-panorama::before {
+  content: ""; position: absolute; z-index: -2; top: 30%; left: 83%; width: 36px; height: 36px;
+  transform: translate(-50%, -50%); border-radius: 50%;
+  background: radial-gradient(circle at 75% 30%, transparent 52%, #fff3c7 54%);
+}
+.scheme-light .diary-panorama::before {
+  top: 37%; background: #ffbf64;
+  box-shadow: 0 0 0 8px #fff9d688, 0 0 0 18px #fff9d652;
+}
+.landscape {
+  position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; pointer-events: none;
+  -webkit-mask-image: linear-gradient(black 68%, transparent 98%);
+  mask-image: linear-gradient(black 68%, transparent 98%);
+}
+.scheme-light .moonlight, html:not(.scheme-light) .daylight { display: none; }
+.diary-title {
+  max-width: 100%; text-align: center; font-size: clamp(18px, 5vw, 21px); font-weight: 700;
+  letter-spacing: -.03em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.today .kcal-card .ring-box {
+  width: 164px; height: 164px; background: var(--c-card); border-radius: 50%; padding: 5px;
+  box-shadow: 0 5px 16px rgba(14,79,71,.1), 0 0 0 5px color-mix(in srgb, var(--c-card) 42%, transparent);
+}
+.today .kr-track { stroke: color-mix(in srgb, var(--c-accent) 12%, var(--c-card)); }
+.today .ring-center { gap: 3px; }
+.today .kcal-card .ring-num { font-size: 37px; letter-spacing: -.04em; }
+.today .ring-cap, .today .kcal-card .ring-unit { font-size: 13px; font-weight: 500; }
+.today .kcal-sub { font-weight: 550; color: var(--c-header); }
+.today .kcal-card .macros { padding-top: 12px; gap: 14px; }
+.today .macro { gap: 5px; }
+.today .macro-name { color: var(--c-header); font-weight: 550; }
+.today .macro-val { font-size: clamp(17px, 5vw, 21px); white-space: normal; }
+.today .macro-val small { white-space: nowrap; }
+.today .macro-left { font-weight: 500; }
+.today .macros .bar { height: 6px; }
+.today .day-tip { padding: 8px 12px; color: var(--c-header); background: var(--c-tonal); border-radius: 12px; font-size: 13px; }
+.today .water-card { gap: 11px; padding: 14px 16px; }
+.today .water-card .quick .btn-tonal {
+  min-height: 42px; border-radius: 14px; background: color-mix(in srgb, var(--c-water) 11%, var(--c-card));
+}
+.today .water-card .quick .btn-tonal small { color: var(--c-header); }
+.today .water-undo { height: 42px; width: 42px; }
+.today .water-undo:not(:disabled) { color: var(--c-water); background: color-mix(in srgb, var(--c-water) 10%, transparent); }
+.today .water-sub { font-weight: 450; }
+.today .mini-group .mini { padding: 12px 4px; }
+.today .mini-ico {
+  display: grid; place-items: center; width: 36px; height: 36px; border-radius: 13px; margin-bottom: 6px;
+  color: var(--metric); background: color-mix(in srgb, var(--metric) 12%, transparent);
+}
+.today .mini:nth-child(1) { --metric: var(--c-sleep); }
+.today .mini:nth-child(2) { --metric: var(--c-green); }
+.today .mini:nth-child(3) { --metric: var(--c-weight); }
+.today .mini-bar { width: 70%; }
+.today .mini-bar i { background: var(--metric); }
+@media (max-width: 370px) {
+  .an2-top { font-size: 15px; gap: 8px; }
+  .hm-week { gap: 3px; }
+  .hm-kcal { font-size: 11px; }
+  .st-vs { white-space: normal; text-align: right; }
+  .cap-main { padding: 12px; gap: 10px; }
+  .cap-main .cap-label { font-size: 15px; }
+  .cap-main .cap-ico { width: 40px; height: 40px; }
+  .meal-catalog .chips { gap: 4px; }
+  .meal-catalog .chips .chip { font-size: 12px; padding-inline: 7px; }
+  .today .kcal-card .macros { gap: 6px; }
+  .today .macro-val { font-size: 16px; }
+  .today .macro-name, .today .macro-left, .today .macro-val small { font-size: 11px; }
+  .today .water-card { padding-inline: 10px; }
+  .today .water-card .water-num b, .today .mini-val { font-size: 16px; }
+  .today .water-ico { width: 28px; height: 28px; }
+  .today .water-head { gap: 6px; }
+  .today .water-card .quick { gap: 4px; }
+  .today .water-card .quick .btn-tonal b { font-size: 13px; }
+  .today .water-card .quick .btn-tonal small { font-size: 11px; }
+}
+@media (max-height: 855px) {
+  .diary-panorama { padding-block: 14px 6px; gap: 10px; }
+  .today .kcal-card { gap: 10px; padding-bottom: 12px; }
+  .today .kcal-card .ring-box { width: 152px; height: 152px; }
+  .today .kcal-card .ring-num { font-size: 34px; }
+  .today .kcal-card .macros { padding-top: 10px; }
+  .today .day-tip { padding-block: 6px; }
+  .today .water-card { gap: 9px; }
+  .today .mini-group .mini { padding-block: 10px; }
+}
+
+/* Смена экранов и значений */
+@media (prefers-reduced-motion: no-preference) {
+  .stg { animation-duration: .28s; animation-delay: calc(var(--i, 0) * 24ms); animation-timing-function: var(--ease-out); }
+  .ring-anim { animation-duration: .6s; animation-timing-function: var(--ease-out); }
+  .bar-scale i { animation-delay: calc(var(--i, 0) * 45ms); animation-duration: .45s; }
+  .today .water-card .quick .btn-tonal:active { transform: scale(.94); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-delay: 0s !important; transition-delay: 0s !important; }
+  .tabbar::before { transition: none; }
+  .ring-anim { animation: none; }
+}
