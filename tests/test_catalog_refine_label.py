@@ -9,7 +9,7 @@ from app.llm import client as llm
 from app.routers import products as products_router
 from app.services import food as foodsvc
 from app.storage import repo
-from tests.test_photo_flow import _drain, _feed, _photo, build, db  # noqa: F401
+from tests.test_photo_flow import _drain, _feed, _photo, build, db as db
 from tests.test_refine import _items, _photo_meal, _press
 from tests.test_routers_smoke import onboard, send
 
@@ -102,14 +102,14 @@ async def test_label_photo_without_caption_goes_to_label_reader(db, monkeypatch)
         return foodsvc.understanding_from_json(
             {"items": [], "overall_confidence": 0.9, "photo_kind": "label"})
 
-    async def fake_label(msg, conn, user, image_b64, status, parsed=None):  # noqa: ANN001
-        called["ok"] = True
-        called["parsed"] = parsed is not None
+    async def fake_label(msg, conn, user, image_b64, status):  # noqa: ANN001
+        called["ok"] = bool(image_b64)
+        return True
 
     monkeypatch.setattr(foodsvc, "parse_photo", fake_photo)
     monkeypatch.setattr(products_router, "from_label_photo", fake_label)
     await _feed(dp, bot, _photo(bot, "lab1"))
-    assert called.get("ok") is True and called.get("parsed") is True   # читалась параллельно
+    assert called.get("ok") is True
     assert db.execute("SELECT COUNT(*) FROM meals").fetchone()[0] == 0
     await _drain()
 

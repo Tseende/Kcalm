@@ -40,14 +40,20 @@ services:
         sync: false
       - key: TZ
         value: Europe/Minsk
-      - key: KEEPALIVE_HOURS      # после захода в приложение или сообщения боту не спим ещё столько часов (по умолчанию на Render и так 1; 0 = выключить)
-        value: "1"
+      - key: KEEPALIVE_WINDOW
+        value: "08:00-23:00"
+      - key: KEEPALIVE_TZ
+        value: Europe/Minsk
+      - key: KEEPALIVE_HOURS
+        value: "0"
       - key: MODEL_TEXT
         value: deepseek/deepseek-v4.1-flash-1017
       - key: MODEL_TEXT_PROVIDER
         value: DeepSeek
       - key: MODEL_VISION
         value: openai/gpt-6-luna
+      - key: MODEL_FOOD_VISION
+        value: openai/gpt-6.3-astra
       - key: MODEL_VISION_ESCALATION
         value: deepseek/deepseek-v4.1-flash
       # - key: VISION_PROMPT       # промт распознавания фото; по умолчанию vision, кандидат на замену: vision_v3

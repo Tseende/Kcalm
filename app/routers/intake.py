@@ -654,20 +654,10 @@ async def _recognize_photo(msg: Message, db: sqlite3.Connection, user, data: byt
                             caption, status, source)
 
 
-def _drop_label_task(task) -> None:
-    """Параллельное чтение этикетки не понадобилось: гасим задачу и её возможную ошибку."""
-    if task is None:
-        return
-    if not task.done():
-        task.cancel()
-    else:
-        task.exception() if not task.cancelled() else None
-
-
 async def _read_label(msg: Message, db: sqlite3.Connection, user, images: list[_Image],
-                      status: Message, parsed=None) -> None:
-    if not await products_router.from_label_photo(
-            msg, db, user, base64.b64encode(images[0].data).decode(), status, parsed=parsed):
+                      status: Message) -> None:
+    encoded = [base64.b64encode(image.data).decode() for image in images[:4]]
+    if not await products_router.from_label_photo(msg, db, user, encoded[0] if len(encoded) == 1 else encoded, status):
         for image in images:
             repo.forget_file(db, user["id"], image.file_hash)
 
@@ -697,28 +687,19 @@ async def _recognize_images(msg: Message, db: sqlite3.Connection, user, images: 
     uid = user["id"]
     _typing_bg(msg)
     dishes = meals_svc.resolve_dishes(db, uid, None, len(images))     # посуда по умолчанию
-    label_task = None
-    if len(images) == 1 and not caption:
-        # одно фото без подписи может оказаться этикеткой: читаем её ПАРАЛЛЕЛЬНО с распознаванием
-        # еды, чтобы не ждать два запроса подряд; если это еда, результат выбрасываем
-        label_task = asyncio.ensure_future(prodsvc.parse_label(
-            db, user, base64.b64encode(images[0].data).decode()))
     try:
         u = await _parse_images(images, caption, uid, db, dishes)
     except Exception:                                     # noqa: BLE001
-        _drop_label_task(label_task)
         for im in images:
             repo.save_pending_input(db, uid, "photo", {"path": im.photo_path, "caption": caption})
             repo.forget_file(db, uid, im.file_hash)
         await status.edit_text("Не смог распознать фото (LLM недоступен). "
                                "Сохранил: пришли ещё раз позже или опиши текстом.")
         return
-    if len(images) == 1 and u.photo_kind == "label" and not u.items:
-        # на фото упаковка с таблицей КБЖУ, а не блюдо: этикетка уже читается, показываем карточку
-        await status.edit_text("🥫 это этикетка, дочитываю…")
-        await _read_label(msg, db, user, images, status, parsed=label_task)
+    if u.photo_kind == "label" and not u.items:
+        await status.edit_text("🥫 читаю этикетку…")
+        await _read_label(msg, db, user, images, status)
         return
-    _drop_label_task(label_task)
     if not u.items:
         if len(images) == 1 and await _process_screenshot(
                 msg, db, user, images[0].data, images[0].file_hash, images[0].photo_path, status):

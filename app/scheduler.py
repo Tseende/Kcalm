@@ -49,7 +49,8 @@ def build_scheduler(db: sqlite3.Connection, bot) -> AsyncIOScheduler:
     if (cfg_.keepalive_window or hours > 0) and (cfg_.webhook_base_url or os.environ.get("RENDER_EXTERNAL_URL")):
         parts = ([f"{hours:g} ч после активности"] if hours > 0 else []) + ([f"окно {cfg_.keepalive_window}"] if cfg_.keepalive_window else [])
         log.info("keepalive: %s", ", ".join(parts))
-        sched.add_job(keepalive_ping, "interval", minutes=9, id="keepalive", name="keepalive",
+        # При одном пропущенном запросе следующий придёт через 12 минут (тайм-аут Render — 15).
+        sched.add_job(keepalive_ping, "interval", minutes=6, id="keepalive", name="keepalive",
                       coalesce=True, max_instances=1, misfire_grace_time=60)
     else:
         log.info("keepalive: выключен")
@@ -71,7 +72,7 @@ def build_scheduler(db: sqlite3.Connection, bot) -> AsyncIOScheduler:
 
 
 def in_keepalive_window(window: str, tz_name: str, now_utc: datetime | None = None) -> bool:
-    """«08:00-23:30» по локальному времени; окно через полночь («22:00-02:00») тоже понимает."""
+    """Локальное окно [начало, конец), в том числе через полночь."""
     try:
         start, end = (part.strip() for part in window.split("-", 1))
         now = (now_utc or datetime.now(timezone.utc)).astimezone(ZoneInfo(tz_name)).strftime("%H:%M")
@@ -107,7 +108,8 @@ async def keepalive_ping() -> None:
     base = (cfg.webhook_base_url or os.environ.get("RENDER_EXTERNAL_URL", "")).rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=15) as client:
-            await client.get(base + "/healthz")
+            response = await client.get(base + "/healthz")
+            response.raise_for_status()
     except Exception:  # noqa: BLE001
         log.warning("keepalive: пинг не прошёл", exc_info=True)
 
@@ -357,7 +359,6 @@ async def _send_reminder(db: sqlite3.Connection, bot, user, kind: str,
         await _send_notification(bot, tg_id, "☀️ Доброе утро! План на день уже ждёт в приложении.",
                                  kind, "analysis", "☀️ Открыть план дня")
     elif kind == "midday":
-        from app.storage import photos, repo
         day = repo.day_totals(db, uid, local_day.isoformat())
         if day["meals"] == 0:
             await _send_notification(bot, tg_id, "🍽 Пока пусто в дневнике. Запиши завтрак/обед — "
@@ -378,7 +379,6 @@ async def _send_reminder(db: sqlite3.Connection, bot, user, kind: str,
         doc = report.day_doc(db, user, day, closed=True, title="Итоги дня", chart=chart)
         await _send_with_flood_wait(rich.send, bot, tg_id, doc, reply_markup=report.actions_kb("today"))
     elif kind == "weigh":
-        from app.storage import photos, repo
         if user["care_mode"]:
             return                                    # осторожный режим: без напоминаний о весе
         if repo.weight_series(db, uid, local_day.isoformat(), local_day.isoformat()):
@@ -389,7 +389,6 @@ async def _send_reminder(db: sqlite3.Connection, bot, user, kind: str,
             "Пришли скриншот весов. Одна цифра ничего не значит, смотрим на тренд.", kind)
     elif kind == "water":
         from app.services import water as watersvc
-        from app.storage import photos, repo
         total = repo.day_water_ml(db, uid, local_day.isoformat())
         goal = watersvc.goal_for(db, user)
         if total < goal // 2:

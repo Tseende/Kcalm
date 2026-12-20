@@ -77,7 +77,7 @@
 фото / голос / текст
         │
         ▼
-  LLM (DeepSeek через OpenRouter)  →  {"items": [{"name": "гречка", "grams": [150, 200]}], "intent": "meal"}
+  LLM через OpenRouter  →  {"items": [{"name": "гречка", "grams": [150, 200]}], "intent": "meal"}
         │
         ▼
   matching: поиск по базе продуктов (свои продукты > общая база > Open Food Facts > оценка по категории)
@@ -94,7 +94,7 @@
 |---|---|
 | Бот | `aiogram 3`, webhook или polling, планировщик APScheduler (вечерний и недельный пуш) |
 | Mini App | `aiohttp` в том же процессе, фронт на чистом JS без сборки (`app/web/static`) |
-| LLM | OpenRouter: DeepSeek для текста, фото и диалога; отдельная модель для распознавания голоса |
+| LLM | Через OpenRouter работают GPT-6.3 Astra для фото блюд, GPT-6 Luna для определения типа снимка, этикеток и скриншотов, DeepSeek для текста и диалога, отдельная модель для голоса |
 | Данные | SQLite локально или Turso (облачный SQLite) в продакшене, SQL-миграции |
 | Отчёты | `services/insights.py` (факты и советы правилами), графики на matplotlib |
 | Деплой | Render (`render.yaml`), systemd-юниты в `deploy/` для своего сервера |
@@ -148,7 +148,8 @@ python3 -m http.server 8770 --directory app/web/static
 | `TELEGRAM_BOT_TOKEN` | токен от @BotFather |
 | `OPENROUTER_API_KEY` | ключ OpenRouter |
 | `ALLOWED_TG_IDS` | кому можно пользоваться ботом (через запятую) |
-| `MODEL_TEXT`, `MODEL_VISION` | модели для текста и фото (по умолчанию DeepSeek) |
+| `MODEL_TEXT`, `MODEL_VISION` | модели для текста и общего анализа изображений (по умолчанию DeepSeek и GPT-6 Luna) |
+| `MODEL_FOOD_VISION` | модель для распознавания блюд на фото в реальном времени (по умолчанию `openai/gpt-6.3-astra`) |
 | `DAILY_LLM_LIMIT` | лимит запросов к модели на человека в сутки |
 | `WEB_ENABLED`, `WEBAPP_URL` | включить Mini App |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | облачная база вместо локального файла |

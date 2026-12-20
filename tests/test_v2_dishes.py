@@ -2,7 +2,6 @@
 сужение диапазона до ±15 %, кнопка «🍽 Посуда», посуда по умолчанию."""
 from __future__ import annotations
 
-import asyncio
 import os
 import sqlite3
 import tempfile
@@ -19,7 +18,7 @@ from app.services import dishes as dishsvc
 from app.services import food as foodsvc
 from app.storage import repo
 from tests.test_photo_flow import _drain, _feed, _food, _ids, _photo, build  # noqa: F401
-from tests.test_photo_flow import db  # noqa: F401  (фикстура)
+from tests.test_photo_flow import db as db  # фикстура
 from tests.test_photo_flow import _fast  # noqa: F401  (autouse: время и справочник)
 from tests.test_routers_smoke import message, onboard, send
 
@@ -159,6 +158,8 @@ def test_dish_intents():
 def _fake_chat(calls, data=None):
     async def fake(purpose, messages, model=None, temperature=0.1, user_id=None, db=None,
                    max_tokens=1500):
+        if purpose == "photo_kind":
+            return {"photos": [{"kind": "meal"} for p in messages[0]["content"] if p["type"] == "image_url"]}, model
         calls.append({"purpose": purpose, "messages": messages, "model": model,
                       "max_tokens": max_tokens})
         return (data or {
@@ -332,7 +333,7 @@ async def test_meal_dish_callback_reparses_and_stores_dish(db, monkeypatch):
 @pytest.mark.asyncio
 async def test_meal_dish_foreign_or_missing_dish_rejected(db, monkeypatch):
     bot, dp, _ = build(db)
-    uid = await onboard(dp, bot)
+    await onboard(dp, bot)
     other = repo.create_user(db, 99)
     foreign = repo.create_dish(db, other, "Чужая", "plate", diameter_cm=24)
     seen = _recorder(monkeypatch)
@@ -348,7 +349,7 @@ async def test_meal_dish_foreign_or_missing_dish_rejected(db, monkeypatch):
 async def test_meal_dish_failure_keeps_meal(db, monkeypatch):
     bot, dp, session = build(db)
     uid = await onboard(dp, bot)
-    seen = _recorder(monkeypatch)
+    _recorder(monkeypatch)
     did = repo.create_dish(db, uid, "Белая", "plate", diameter_cm=26)
     await _feed(dp, bot, _photo(bot, "p1"))
     meal = db.execute("SELECT * FROM meals").fetchone()

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 
 import pytest
 
@@ -13,7 +12,7 @@ from app.services import food as foodsvc
 from app.services import meals as meals_svc
 from app.storage import repo
 from tests.test_photo_flow import _drain, _feed, _food, _photo, build  # noqa: F401
-from tests.test_photo_flow import db  # noqa: F401  (фикстура)
+from tests.test_photo_flow import db as db  # фикстура
 from tests.test_photo_flow import _fast  # noqa: F401  (autouse)
 from tests.test_routers_smoke import onboard, send
 from tests.test_v2_dishes import _press
@@ -32,6 +31,8 @@ JSON_TWO = {
 def _chat(calls, data=JSON_TWO):
     async def fake(purpose, messages, model=None, temperature=0.1, user_id=None, db=None,
                    max_tokens=1500):
+        if purpose == "photo_kind":
+            return {"photos": [{"kind": "meal"} for p in messages[0]["content"] if p["type"] == "image_url"]}, model
         calls.append({"messages": messages, "model": model, "max_tokens": max_tokens})
         return data, "m"
     return fake
@@ -103,6 +104,8 @@ async def test_parse_photos_escalates_on_low_confidence(monkeypatch, db):
     models: list = []
 
     async def fake(purpose, messages, model=None, **kw):
+        if purpose == "photo_kind":
+            return {"photos": [{"kind": "meal"}, {"kind": "meal"}]}, model
         models.append(model)
         return ({**JSON_TWO, "overall_confidence": 0.3 if len(models) == 1 else 0.9}), "m"
 
@@ -287,7 +290,7 @@ async def test_add_photo_album_appends_both(db, monkeypatch):
 @pytest.mark.asyncio
 async def test_add_photo_pending_expires_after_ten_minutes(db, monkeypatch):
     bot, dp, _ = build(db)
-    uid = await onboard(dp, bot)
+    await onboard(dp, bot)
     _per_photo(monkeypatch)
     await _feed(dp, bot, _photo(bot, "p1"))
     meal = db.execute("SELECT * FROM meals").fetchone()
@@ -303,7 +306,7 @@ async def test_add_photo_pending_expires_after_ten_minutes(db, monkeypatch):
 @pytest.mark.asyncio
 async def test_add_photo_failure_leaves_meal_untouched(db, monkeypatch):
     bot, dp, session = build(db)
-    uid = await onboard(dp, bot)
+    await onboard(dp, bot)
     _per_photo(monkeypatch)
     await _feed(dp, bot, _photo(bot, "p1"))
     meal = db.execute("SELECT * FROM meals").fetchone()

@@ -21,7 +21,6 @@ from aiohttp.test_utils import TestClient, TestServer
 from app import config as config_mod
 from app.config import Config
 from app.db import connect, migrate
-from app.services import assistant
 from app.services import food as foodsvc
 from app.storage import repo
 from app.web import server
@@ -827,7 +826,7 @@ async def test_export_csv(client, db, user_id, fake_food):
 
 # ------------------------------------------------------------------ статика и служебное
 
-async def test_static_index_and_redirect(client):
+async def test_static_index_and_redirect(client, monkeypatch):
     for path in ("/app/", "/app"):
         resp = await client.get(path)               # статика без авторизации
         assert resp.status == 200, path
@@ -838,8 +837,11 @@ async def test_static_index_and_redirect(client):
         assert re.search(r'href="/app/css/app\.css\?v=[a-f0-9]{20}"', page)
     root = await client.get("/", allow_redirects=False)
     assert root.status == 302 and root.headers["Location"] == "/app/"
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "abcde12345" * 4)
     health = await client.get("/healthz")
     assert health.status == 200 and (await health.json()) == {"ok": True}
+    assert health.headers["X-Kcalm-Revision"] == "abcde12345ab"
+    assert health.headers["Cache-Control"] == "no-store"
 
 
 async def test_versioned_assets_are_immutable_on_entire_module_tree(client):

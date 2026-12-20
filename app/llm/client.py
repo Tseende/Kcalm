@@ -312,7 +312,9 @@ async def chat_json(purpose: str, messages: list[dict], model: str | None = None
         body["max_tokens"] = max_tokens
     if response_json:
         body["response_format"] = {"type": "json_object"}
-    ours = model in {cfg.model_text, cfg.model_vision, cfg.model_vision_escalation} \
+    if purpose in {"food_vision", "photo_kind"} and model.startswith("openai/gpt-6"):
+        body.pop("temperature")  # модели GPT-6 на OpenRouter не принимают temperature
+    ours = model in {cfg.model_text, cfg.model_vision, cfg.model_food_vision, cfg.model_vision_escalation} \
         and model.startswith("deepseek/")        # DeepSeek читает и картинки: те же настройки
     if (model == cfg.model_text or ours) and not cfg.model_text_reasoning:
         body["reasoning"] = {"enabled": False}

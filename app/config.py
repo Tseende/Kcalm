@@ -13,6 +13,14 @@ from app.timeutils import validate_hhmm, validate_timezone
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
+def _default_keepalive_window() -> str:
+    """Расписание действующего Kcalm до первой синхронизации Blueprint."""
+    url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+    if os.getenv("RENDER_SERVICE_NAME") == "kcalm" or url == "https://kcalm.onrender.com":
+        return "08:00-23:00"
+    return ""
+
+
 class Config(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore",
@@ -28,6 +36,7 @@ class Config(BaseSettings):
     referral_inviter_days: int = Field(0, ge=0)
     openrouter_api_key: str = ""
     model_vision: str = "openai/gpt-6-luna"
+    model_food_vision: str = "openai/gpt-6.3-astra"  # только распознавание блюд, обычный API
     model_vision_escalation: str = "deepseek/deepseek-v4.1-flash"
     vision_prompt: str = "vision"     # имя файла app/prompts/<имя>.md для распознавания фото; боевой «vision», кандидат «vision_v3»
     model_text: str = "deepseek/deepseek-v4.1-flash-1017"   # по умолчанию DeepSeek, а не Google: в облаке .env нет
@@ -77,16 +86,24 @@ class Config(BaseSettings):
     web_port: int = Field(8080, validation_alias=AliasChoices("WEB_PORT", "PORT"))   # Render задаёт PORT
     webapp_url: str = ""              # публичный HTTPS-адрес приложения (…/app/) для кнопки меню
     webhook_base_url: str = ""        # https://<сервис>.onrender.com: если задан, бот работает по webhook, а не polling
-    keepalive_window: str = ""        # «08:00-23:30»: в эти часы (по keepalive_tz) бот пингует сам себя, чтобы Render не усыплял
+    keepalive_window: str = Field(default_factory=_default_keepalive_window)
     keepalive_tz: str = "Europe/Minsk"
-    keepalive_hours: float | None = None   # не задано: на Render 1 ч, иначе 0. >0: после любой активности (приложение, сообщение боту) бот пингует себя ещё столько часов; 0 = выключено
+    keepalive_hours: float | None = None   # дополнительное время после последней активности
     webhook_secret: str = ""          # секрет заголовка Telegram (A-Za-z0-9_-, до 256 символов)
     web_dev_tg_id: int = 0            # только локальная разработка: запросы с 127.0.0.1 без initData
 
-    @field_validator("tz")
+    @field_validator("tz", "keepalive_tz")
     @classmethod
     def _valid_tz(cls, value: str) -> str:
         return validate_timezone(value)
+
+    @field_validator("keepalive_window")
+    @classmethod
+    def _valid_keepalive_window(cls, value: str) -> str:
+        if not value:
+            return ""
+        start, _, end = value.partition("-")
+        return f"{validate_hhmm(start.strip())}-{validate_hhmm(end.strip())}"
 
     @field_validator("eating_cutoff_default")
     @classmethod
@@ -103,11 +120,11 @@ class Config(BaseSettings):
 
     @property
     def keepalive_hours_effective(self) -> float:
-        """KEEPALIVE_HOURS, а если не задан: 1 ч на Render (RENDER=true или RENDER_EXTERNAL_URL), вне Render 0."""
+        """Без явного KEEPALIVE_HOURS продлеваем работу на час только на Render без расписания."""
         if self.keepalive_hours is not None:
             return max(self.keepalive_hours, 0.0)
         on_render = os.environ.get("RENDER", "").lower() == "true" or bool(os.environ.get("RENDER_EXTERNAL_URL"))
-        return 1.0 if on_render else 0.0
+        return 1.0 if on_render and not self.keepalive_window else 0.0
 
     @property
     def webhook_secret_value(self) -> str:

@@ -232,6 +232,54 @@ def test_keepalive_window_slides_with_activity(monkeypatch):
     assert not scheduler.recently_active(0, now=t0)          # 0 = функция выключена
 
 
+@pytest.mark.parametrize(("hour", "minute", "expected"), [
+    (4, 59, False), (5, 0, True), (19, 59, True), (20, 0, False),
+])
+async def test_kcalm_daytime_without_activity(monkeypatch, hour, minute, expected):
+    import httpx
+    from app.config import Config
+
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://kcalm.onrender.com/")
+    monkeypatch.setenv("RENDER_SERVICE_NAME", "kcalm")
+    monkeypatch.delenv("KEEPALIVE_WINDOW", raising=False)
+    monkeypatch.setenv("KEEPALIVE_HOURS", "0")
+    cfg = Config(_env_file=None)
+    assert cfg.keepalive_window == "08:00-23:00" and cfg.keepalive_tz == "Europe/Minsk"
+    monkeypatch.setattr(scheduler, "get_config", lambda: cfg)
+    monkeypatch.setattr(scheduler, "_last_activity", None)
+    job = scheduler.build_scheduler(None, None).get_job("keepalive")
+    assert job.trigger.interval.total_seconds() == 360
+    when = datetime(2026, 12, 21, hour, minute, tzinfo=timezone.utc)
+    window = scheduler.in_keepalive_window
+    monkeypatch.setattr(scheduler, "in_keepalive_window", lambda w, tz: window(w, tz, when))
+    get = AsyncMock(return_value=httpx.Response(200, request=httpx.Request("GET", "https://test/")))
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    await scheduler.keepalive_ping()
+    if expected:
+        get.assert_awaited_once_with("https://kcalm.onrender.com/healthz")
+    else:
+        get.assert_not_awaited()
+
+
+def test_keepalive_window_validation():
+    from app.config import Config
+    assert Config(_env_file=None, keepalive_window="8:00-23:00").keepalive_window == "08:00-23:00"
+    with pytest.raises(ValueError):
+        Config(_env_file=None, keepalive_window="08:00-25:00")
+    with pytest.raises(ValueError):
+        Config(_env_file=None, keepalive_tz="Invalid/Timezone")
+
+
+def test_kcalm_url_uses_daytime_without_extending_the_night(monkeypatch):
+    from app.config import Config
+    for key in ("RENDER_SERVICE_NAME", "KEEPALIVE_HOURS", "KEEPALIVE_WINDOW"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://kcalm.onrender.com/")
+    cfg = Config(_env_file=None)
+    assert cfg.keepalive_window == "08:00-23:00"
+    assert cfg.keepalive_hours_effective == 0
+
+
 @pytest.mark.asyncio
 async def test_keepalive_ping_only_when_active(monkeypatch):
     import httpx
@@ -241,7 +289,9 @@ async def test_keepalive_ping_only_when_active(monkeypatch):
         def __init__(self, *a, **k): ...
         async def __aenter__(self): return self
         async def __aexit__(self, *a): return False
-        async def get(self, url): calls.append(url)
+        async def get(self, url):
+            calls.append(url)
+            return httpx.Response(200, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     cfg = scheduler.get_config().model_copy(update={"keepalive_hours": 1.0, "keepalive_window": "",

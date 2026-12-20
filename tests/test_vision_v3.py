@@ -35,6 +35,8 @@ def plain_db():
 def _capture(calls, data=None):
     async def fake(purpose, messages, model=None, temperature=0.1, user_id=None, db=None,
                    max_tokens=1500, **kw):
+        if purpose == "photo_kind":
+            return {"photos": [{"kind": "meal"} for p in messages[0]["content"] if p["type"] == "image_url"]}, model
         calls.append({"messages": messages, "model": model, "max_tokens": max_tokens})
         return (data or {"items": [{"name_ru": "суп", "name_en": "soup",
                                     "amount": {"kind": "grams", "grams": 300}, "confidence": 0.9}],
@@ -119,7 +121,6 @@ async def test_broken_prompt_name_falls_back_to_production(monkeypatch, plain_db
 
 
 def test_eval_tool_accepts_any_prompt_name():
-    import importlib.util
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent / "tools"
     src = (root / "eval_portions.py").read_text(encoding="utf-8")
@@ -392,6 +393,8 @@ async def test_single_photo_escalation_failure_returns_first_answer(monkeypatch,
     models: list = []
 
     async def fake(purpose, messages, model=None, **kw):
+        if purpose == "photo_kind":
+            return {"photos": [{"kind": "meal"}]}, model
         models.append(model)
         if model == get_config().model_vision_escalation:
             raise llm.LLMError("упал")

@@ -13,6 +13,7 @@ import importlib
 import inspect
 import json
 import logging
+import os
 import re
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -454,7 +455,11 @@ async def call(fn, *args, **kwargs):
 
 @routes.get("/healthz")
 async def healthz(request: web.Request) -> web.Response:
-    return web.json_response({"ok": True})
+    response = web.json_response({"ok": True}, headers={"Cache-Control": "no-store"})
+    revision = os.getenv("RENDER_GIT_COMMIT", "")
+    if re.fullmatch(r"[a-f0-9]{40}", revision):
+        response.headers["X-Kcalm-Revision"] = revision[:12]
+    return response
 
 
 @routes.get("/api/me")
