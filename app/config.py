@@ -35,6 +35,7 @@ class Config(BaseSettings):
     referral_friend_days: int = Field(0, ge=0)
     referral_inviter_days: int = Field(0, ge=0)
     openrouter_api_key: str = ""
+    model_photo_kind: str = "typesafe/jev-1.16"  # выбор категории снимка через Decisions API
     model_vision: str = "openai/gpt-6-luna"
     model_food_vision: str = "openai/gpt-6.3-astra"  # только распознавание блюд, обычный API
     model_vision_escalation: str = "deepseek/deepseek-v4.1-flash"

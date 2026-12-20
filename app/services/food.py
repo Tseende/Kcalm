@@ -26,6 +26,7 @@ from app.domain.nutrition import (FoodRef, IngredientEstimate, MealUnderstanding
 from app.llm import client as llm
 from app.rich import Doc
 from app.services import dishes as dishsvc
+from app.services import jev
 from app.storage import repo
 from app.textutil import esc
 from app.timeutils import local_now as _local_now
@@ -551,32 +552,54 @@ class _PhotoRoute:
     notes: str = ""
 
 
+async def _photo_kinds(parts: list[dict], user_id: int | None, db) -> list[dict]:
+    """Luna проверяет сомнительные кадры и читает подписи на упаковке и весах рядом с едой."""
+    cfg = get_config()
+    kinds: list[str | None] = [None] * len(parts)
+    if cfg.model_photo_kind and cfg.model_photo_kind != cfg.model_vision:
+        kinds = await jev.classify(parts, cfg.model_photo_kind, user_id, db)
+    photos = [{"kind": kind} for kind in kinds]
+    may_have_meal = "meal" in kinds or None in kinds
+    needed = [i for i, kind in enumerate(kinds)
+              if kind is None or (may_have_meal and kind in ("label", "context"))]
+    if not needed:
+        return photos
+
+    content = [{"type": "text", "text": load_prompt("photo_kind")}]
+    for i in needed:
+        if kinds[i]:
+            content.append({"type": "text", "text": f"Тип уже определён: {kinds[i]}. Прочитай только данные."})
+        content.append({"type": "image_url", "image_url": {**parts[i]["image_url"], "detail": "low"}})
+    try:
+        data, _ = await llm.chat_json(
+            "photo_kind", [{"role": "user", "content": content}], model=cfg.model_vision,
+            temperature=0, user_id=user_id, db=db, max_tokens=160 + len(needed) * 80,
+        )
+    except (llm.LLMLimitError, llm.LLMTimeoutError):
+        raise
+    except llm.LLMError:
+        log.warning("Не удалось уточнить тип фото или прочитать данные с упаковки")
+        return photos
+    results = data.get("photos") if isinstance(data, dict) else None
+    if isinstance(results, list) and len(results) == len(needed):
+        for i, result in zip(needed, results):
+            if isinstance(result, dict):
+                photos[i] = {"kind": kinds[i] or result.get("kind"), "note": result.get("note")}
+    return photos
+
+
 async def _route_photos(parts: list[dict], user_id: int | None, db, model: str | None
                         ) -> _PhotoRoute | MealUnderstanding:
-    """В модель оценки порции передаём только кадры с едой. Альбом сортируем одним запросом."""
+    """В модель оценки порции передаём только кадры с едой."""
     cfg = get_config()
     all_indices = list(range(len(parts)))
     if model or cfg.model_food_vision == cfg.model_vision:
         # Явное указание модели используется при сравнении на размеченных наборах.
         return _PhotoRoute(model or cfg.model_vision, all_indices)
 
-    content = [{"type": "text", "text": load_prompt("photo_kind")}]
-    content.extend({"type": "image_url", "image_url": {**p["image_url"], "detail": "low"}} for p in parts)
+    photos = await _photo_kinds(parts, user_id, db)
     fallback = _PhotoRoute(cfg.model_vision, all_indices)
-    try:
-        data, _ = await llm.chat_json(
-            "photo_kind", [{"role": "user", "content": content}], model=cfg.model_vision,
-            temperature=0, user_id=user_id, db=db, max_tokens=160 + len(parts) * 80,
-        )
-    except (llm.LLMLimitError, llm.LLMTimeoutError):
-        raise
-    except llm.LLMError:
-        log.warning("Не удалось определить тип фото, оставляю разбор общей модели")
-        return fallback
-    photos = data.get("photos") if isinstance(data, dict) else None
-    if not isinstance(photos, list) or len(photos) != len(parts):
-        return fallback
-    kinds = [p.get("kind") if isinstance(p, dict) else None for p in photos]
+    kinds = [p["kind"] for p in photos]
     if any(k not in ("meal", "label", "context", "other") for k in kinds):
         return fallback
     meals = [i for i, kind in enumerate(kinds) if kind == "meal"]

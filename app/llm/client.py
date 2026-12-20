@@ -290,6 +290,46 @@ def extract_json(text: str) -> dict[str, Any]:
         raise LLMError(f"не удалось разобрать JSON: {e}") from e
 
 
+async def decisions(purpose: str, state: str, questions: dict[str, dict], *,
+                    model: str, user_id: int | None, db: Any) -> dict:
+    """OpenRouter Decisions. Один запрос на все именованные вопросы, без генерации текста."""
+    cfg = get_config()
+    check_limit(db, user_id, purpose)
+    start = time.monotonic()
+    usage = {}
+    error = None
+    ok = False
+    try:
+        async with asyncio.timeout(cfg.llm_timeout_s), _get_sem():
+            response = await _get_client().post(
+                f"{cfg.openrouter_base_url}/decisions",
+                headers={"Authorization": f"Bearer {cfg.openrouter_api_key}"},
+                json={"model": model, "state": state, "questions": questions},
+                timeout=_timeout(cfg),
+            )
+            response.raise_for_status()
+            data = response.json()
+        if not isinstance(data, dict) or not isinstance(data.get("answers"), dict):
+            raise ValueError("нет ответов Decisions")
+        if isinstance(data.get("model"), str) and data["model"]:
+            model = data["model"]
+        raw = data.get("usage")
+        if isinstance(raw, dict):
+            usage = {"prompt_tokens": raw.get("input_tokens"), "completion_tokens": raw.get("output_tokens"),
+                     "cost": raw.get("cost")}
+        ok = True
+        return data["answers"]
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        error = "превышено время ожидания Decisions"
+        raise LLMTimeoutError(error) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        # Не записываем содержимое запроса с изображениями или тело ответа провайдера.
+        error = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+        raise LLMError(f"Ошибка Decisions ({error})") from exc
+    finally:
+        await _log_call(cfg, user_id, purpose, model, usage, start, ok, error, db)
+
+
 async def chat_json(purpose: str, messages: list[dict], model: str | None = None,
                     temperature: float = 0.1, user_id: int | None = None,
                     response_json: bool = True,

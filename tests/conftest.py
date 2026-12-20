@@ -36,3 +36,4 @@ def _no_network_llm(monkeypatch):
     async def offline(*a, **k):
         raise client.LLMError("сеть отключена в тестах")
     monkeypatch.setattr(client, "chat_json", offline)
+    monkeypatch.setattr(client, "decisions", offline)
